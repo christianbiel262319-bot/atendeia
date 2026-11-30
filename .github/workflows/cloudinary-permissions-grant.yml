@@ -1,0 +1,115 @@
+name: AtendeIA - Atribuir Manager Cloudinary homologacao
+
+on:
+  push:
+    branches:
+      - test/cloudinary-real-20261031
+    paths:
+      - '.github/workflows/cloudinary-permissions-grant.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atendeia-cloudinary-permissions-grant
+  cancel-in-progress: false
+
+jobs:
+  atribuir-manager:
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/cloudinary-real-20261031' && github.event.head_commit.message == 'AUTORIZO-MANAGER-CLOUDINARY-HOMOLOGACAO-20261130'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-permissoes
+    steps:
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Atribuir exclusivamente Manager e verificar
+        env:
+          CLOUDINARY_PERMISSION_CLOUD_NAME: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          CLOUDINARY_PERMISSION_ADMIN_KEY: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_KEY }}
+          CLOUDINARY_PERMISSION_ADMIN_SECRET: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_SECRET }}
+          CLOUDINARY_PERMISSION_TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          let stage = 'VALIDACAO';
+          let attempted = false;
+          const role = 'cld::role::folder::manager';
+          const fail = () => { throw new Error('Validacao recusada'); };
+          try {
+            if (process.env.GITHUB_ACTIONS !== 'true' ||
+                process.env.GITHUB_REPOSITORY !== 'christianbiel262319-bot/atendeia' ||
+                process.env.GITHUB_REF !== 'refs/heads/test/cloudinary-real-20261031') fail();
+            const { CLOUDINARY_PERMISSION_CLOUD_NAME: cloud,
+              CLOUDINARY_PERMISSION_ADMIN_KEY: admin,
+              CLOUDINARY_PERMISSION_ADMIN_SECRET: secret,
+              CLOUDINARY_PERMISSION_TEST_KEY: test } = process.env;
+            if (![cloud, admin, secret, test].every(v => typeof v === 'string' && v.length > 0) ||
+                admin === test || !/^[a-zA-Z0-9_-]+$/.test(cloud) || !/^\d+$/.test(test)) fail();
+            const base = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud);
+            const authorization = 'Basic ' + Buffer.from(admin + ':' + secret).toString('base64');
+            async function request(path, payload) {
+              const res = await fetch(base + path, {
+                method: payload ? 'POST' : 'GET',
+                redirect: 'error',
+                headers: { Authorization: authorization, ...(payload ? {'Content-Type':'application/json'} : {}) },
+                ...(payload ? {body: JSON.stringify(payload)} : {}),
+                signal: AbortSignal.timeout(15000)
+              });
+              if (!res.ok) { console.log('HTTP:', res.status); fail(); }
+              return res.json();
+            }
+            const norm = v => typeof v === 'string' ? v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim() : '';
+            stage = 'LOCALIZAR_PASTA';
+            const listing = await request('/folders?max_results=500');
+            if (!Array.isArray(listing.folders) || listing.next_cursor) fail();
+            const roots = listing.folders;
+            if (!roots.every(f => typeof f.external_id === 'string' && f.external_id && typeof f.path === 'string') ||
+                new Set(roots.map(f => f.external_id)).size !== roots.length) fail();
+            const candidates = roots.filter(f => norm(f.path) === 'atendeia-homologacao');
+            if (candidates.length !== 1) fail();
+            const target = candidates[0];
+            if (norm(target.name) !== 'atendeia-homologacao' || target.path.includes('/')) fail();
+            console.log('Pasta exclusiva: CONFIRMADA');
+            const route = f => '/folder_operations/invite/' + encodeURIComponent(f.external_id);
+            const direct = async f => {
+              const p = await request(route(f));
+              if (!Array.isArray(p.shared_with)) fail();
+              return p.shared_with.filter(x => x.type === 'apiKey' && x.id === test);
+            };
+            const otherRoots = roots.filter(f => f !== target);
+            stage = 'VERIFICAR_OUTRAS_PASTAS_RAIZ';
+            for (const f of otherRoots) if ((await direct(f)).length) fail();
+            console.log('Chave sem atribuicao nas outras pastas raiz: SIM');
+            stage = 'LER_PERMISSAO_ATUAL';
+            const before = await direct(target);
+            const confirmed = entries => entries.length === 1 && Array.isArray(entries[0].roles) &&
+              entries[0].roles.length === 1 && entries[0].roles[0].id === role && entries[0].roles[0].inherited === false;
+            if (before.length && !confirmed(before)) fail();
+            if (!confirmed(before)) {
+              stage = 'CONCEDER_MANAGER';
+              attempted = true;
+              const result = await request(route(target), {
+                principal: {id: test, type: 'apiKey'},
+                operation: 'add',
+                roles: [role]
+              });
+              if (result.success !== true) fail();
+              console.log('Resposta da atribuicao: SUCESSO');
+            } else {
+              console.log('Manager ja presente; nenhuma nova concessao');
+            }
+            stage = 'CONFIRMAR_MANAGER';
+            if (!confirmed(await direct(target))) fail();
+            stage = 'REVERIFICAR_OUTRAS_PASTAS_RAIZ';
+            for (const f of otherRoots) if ((await direct(f)).length) fail();
+            console.log('Funcao Manager direta na pasta de homologacao: SIM');
+            console.log('Chave sem atribuicao nas outras pastas raiz: SIM');
+            console.log('Nenhuma operacao de upload, exclusao ou papel global solicitada');
+          } catch {
+            console.error('Falha na etapa:', stage, '| POST tentado:', attempted ? 'SIM; verificar estado antes de repetir' : 'NAO');
+            process.exitCode = 1;
+          }
+          NODE
