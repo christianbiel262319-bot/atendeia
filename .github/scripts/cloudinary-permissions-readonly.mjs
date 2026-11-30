@@ -41,6 +41,17 @@ async function main() {
 
   etapa = "LISTAR_PASTAS";
   const folders = await read("/folders?max_results=500");
+
+  const rootItems = Array.isArray(folders.folders) ? folders.folders : [];
+  const norm = value => typeof value === "string"
+    ? value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+    : "";
+  const target = norm("atendeia-homologação");
+  console.log("COM_CAMINHO:", rootItems.filter(f => typeof f.path === "string").length);
+  console.log("COM_NOME:", rootItems.filter(f => typeof f.name === "string").length);
+  console.log("CAMINHO_NORMALIZADO:", rootItems.filter(f => norm(f.path) === target).length);
+  console.log("NOME_NORMALIZADO:", rootItems.filter(f => norm(f.name) === target).length);
+  console.log("COM_IDENTIFICADOR:", rootItems.filter(f => typeof f.external_id === "string").length);
   const matches = (folders.folders || []).filter(
     item => item.path === "atendeia-homologação"
   );
