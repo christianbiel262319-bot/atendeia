@@ -5,6 +5,8 @@ const required = [
   "CLOUDINARY_PERMISSION_TEST_KEY"
 ];
 
+let etapa = "VALIDACAO";
+
 async function main() {
   if (
     process.env.GITHUB_ACTIONS !== "true" ||
@@ -30,22 +32,31 @@ async function main() {
       headers: { Authorization: authorization },
       signal: AbortSignal.timeout(20000)
     });
-    if (!response.ok) throw new Error("Consulta recusada");
+    if (!response.ok) {
+      console.error("DIAGNOSTICO_HTTP:", response.status);
+      throw new Error("Consulta recusada");
+    }
     return response.json();
   }
 
+  etapa = "LISTAR_PASTAS";
   const folders = await read("/folders?max_results=500");
   const matches = (folders.folders || []).filter(
     item => item.path === "atendeia-homologação"
   );
-  if (matches.length !== 1 || !matches[0].external_id)
+  if (matches.length !== 1 || !matches[0].external_id) {
+    console.error("DIAGNOSTICO: PASTA_NAO_CONFIRMADA");
     throw new Error("Pasta exclusiva nao confirmada");
+  }
 
+  etapa = "LER_PERMISSOES";
   const permissions = await read(
     "/folder_operations/invite/" + encodeURIComponent(matches[0].external_id)
   );
-  if (!Array.isArray(permissions.shared_with))
+  if (!Array.isArray(permissions.shared_with)) {
+    console.error("DIAGNOSTICO: FORMATO_INESPERADO");
     throw new Error("Formato de permissoes inesperado");
+  }
 
   const matchesKey = permissions.shared_with.filter(
     item => item.type === "apiKey" && item.id === testKey
@@ -62,6 +73,6 @@ async function main() {
 }
 
 main().catch(() => {
-  console.error("Falha na consulta de permissoes; nenhuma alteracao efetuada.");
+  console.error("Falha na etapa:", etapa, "- nenhuma alteracao efetuada.");
   process.exitCode = 1;
 });
