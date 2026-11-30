@@ -1,1 +1,1 @@
-Diagnostico seguro do formato de pastas v4
+Consulta de pasta normalizada v5

@@ -53,11 +53,11 @@ async function main() {
   console.log("NOME_NORMALIZADO:", rootItems.filter(f => norm(f.name) === target).length);
   console.log("COM_IDENTIFICADOR:", rootItems.filter(f => typeof f.external_id === "string").length);
   const matches = (folders.folders || []).filter(
-    item => item.path === "atendeia-homologação"
+    item => norm(item.path) === target
   );
 
   console.log("PASTAS_RAIZ:", Array.isArray(folders.folders) ? folders.folders.length : "FORMATO_INVALIDO");
-  console.log("CAMINHO_EXATO:", matches.length === 1 ? "SIM" : "NAO");
+  console.log("CAMINHO_VALIDADO_NORMALIZADO:", matches.length === 1 ? "SIM" : "NAO");
   console.log("IDENTIFICADOR:", matches.length === 1 && typeof matches[0].external_id === "string" ? "DISPONIVEL" : "AUSENTE");
   console.log("MAIS_PAGINAS:", folders.next_cursor ? "SIM" : "NAO");
   if (matches.length !== 1 || !matches[0].external_id) {
