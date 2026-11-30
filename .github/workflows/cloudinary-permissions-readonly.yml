@@ -1,0 +1,35 @@
+name: AtendeIA - Consulta de permissoes Cloudinary
+
+on:
+  push:
+    branches:
+      - test/cloudinary-real-20261031
+    paths:
+      - '.github/cloudinary-approval/consultar-permissoes.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  consultar-permissoes:
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/cloudinary-real-20261031' && github.event.head_commit.message == 'AUTORIZO-CONSULTA-CLOUDINARY-PERMISSOES'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-permissoes
+    steps:
+      - name: Checkout isolado
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Consultar permissoes sem alteracoes
+        env:
+          CLOUDINARY_PERMISSION_CLOUD_NAME: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          CLOUDINARY_PERMISSION_ADMIN_KEY: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_KEY }}
+          CLOUDINARY_PERMISSION_ADMIN_SECRET: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_SECRET }}
+          CLOUDINARY_PERMISSION_TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+        run: node .github/scripts/cloudinary-permissions-readonly.mjs

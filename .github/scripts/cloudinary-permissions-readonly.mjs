@@ -1,0 +1,67 @@
+const required = [
+  "CLOUDINARY_PERMISSION_CLOUD_NAME",
+  "CLOUDINARY_PERMISSION_ADMIN_KEY",
+  "CLOUDINARY_PERMISSION_ADMIN_SECRET",
+  "CLOUDINARY_PERMISSION_TEST_KEY"
+];
+
+async function main() {
+  if (
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.GITHUB_REPOSITORY !== "christianbiel262319-bot/atendeia" ||
+    process.env.GITHUB_REF !== "refs/heads/test/cloudinary-real-20261031"
+  ) throw new Error("Ambiente nao autorizado");
+
+  if (required.some(name => !process.env[name]))
+    throw new Error("Configuracao incompleta");
+
+  const cloud = process.env.CLOUDINARY_PERMISSION_CLOUD_NAME;
+  const key = process.env.CLOUDINARY_PERMISSION_ADMIN_KEY;
+  const secret = process.env.CLOUDINARY_PERMISSION_ADMIN_SECRET;
+  const testKey = process.env.CLOUDINARY_PERMISSION_TEST_KEY;
+  if (key === testKey) throw new Error("Chaves nao podem ser iguais");
+
+  const base = "https://api.cloudinary.com/v1_1/" + encodeURIComponent(cloud);
+  const authorization = "Basic " + Buffer.from(key + ":" + secret).toString("base64");
+
+  async function read(path) {
+    const response = await fetch(base + path, {
+      method: "GET",
+      headers: { Authorization: authorization },
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!response.ok) throw new Error("Consulta recusada");
+    return response.json();
+  }
+
+  const folders = await read("/folders?max_results=500");
+  const matches = (folders.folders || []).filter(
+    item => item.path === "atendeia-homologação"
+  );
+  if (matches.length !== 1 || !matches[0].external_id)
+    throw new Error("Pasta exclusiva nao confirmada");
+
+  const permissions = await read(
+    "/folder_operations/invite/" + encodeURIComponent(matches[0].external_id)
+  );
+  if (!Array.isArray(permissions.shared_with))
+    throw new Error("Formato de permissoes inesperado");
+
+  const matchesKey = permissions.shared_with.filter(
+    item => item.type === "apiKey" && item.id === testKey
+  );
+  const manager = matchesKey.some(item =>
+    Array.isArray(item.roles) &&
+    item.roles.some(role => role.id === "cld::role::folder::manager")
+  );
+
+  console.log("Pasta de homologacao: CONFIRMADA");
+  console.log("Chave de testes com acesso direto:", matchesKey.length ? "SIM" : "NAO");
+  console.log("Funcao Manager atribuida:", manager ? "SIM" : "NAO");
+  console.log("Consulta somente leitura concluida");
+}
+
+main().catch(() => {
+  console.error("Falha na consulta de permissoes; nenhuma alteracao efetuada.");
+  process.exitCode = 1;
+});
