@@ -1,1 +1,1 @@
-Consulta somente leitura das permissoes Cloudinary
+Consulta diagnostica Cloudinary v2
