@@ -44,6 +44,11 @@ async function main() {
   const matches = (folders.folders || []).filter(
     item => item.path === "atendeia-homologação"
   );
+
+  console.log("PASTAS_RAIZ:", Array.isArray(folders.folders) ? folders.folders.length : "FORMATO_INVALIDO");
+  console.log("CAMINHO_EXATO:", matches.length === 1 ? "SIM" : "NAO");
+  console.log("IDENTIFICADOR:", matches.length === 1 && typeof matches[0].external_id === "string" ? "DISPONIVEL" : "AUSENTE");
+  console.log("MAIS_PAGINAS:", folders.next_cursor ? "SIM" : "NAO");
   if (matches.length !== 1 || !matches[0].external_id) {
     console.error("DIAGNOSTICO: PASTA_NAO_CONFIRMADA");
     throw new Error("Pasta exclusiva nao confirmada");

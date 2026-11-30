@@ -1,1 +1,1 @@
-Consulta diagnostica Cloudinary v2
+Diagnostico da pasta v3
