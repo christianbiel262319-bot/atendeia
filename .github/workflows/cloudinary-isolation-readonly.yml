@@ -1,0 +1,100 @@
+name: AtendeIA - Validar isolamento Cloudinary
+
+on:
+  push:
+    branches:
+      - test/cloudinary-real-20261031
+    paths:
+      - '.github/workflows/cloudinary-isolation-readonly.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atendeia-cloudinary-isolation-readonly
+  cancel-in-progress: false
+
+jobs:
+  validar-isolamento:
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/cloudinary-real-20261031' && github.event.head_commit.message == 'AUTORIZO-VALIDACAO-ISOLAMENTO-CLOUDINARY-20261130'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-homologacao
+    steps:
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Conferir identidade e acesso somente leitura
+        env:
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          CLOUDINARY_PERMISSION_CLOUD_NAME: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          CLOUDINARY_PERMISSION_TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+          CLOUDINARY_PERMISSION_ADMIN_KEY: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          let stage = 'IDENTIDADE';
+          const fail = () => { throw new Error('Validacao inconclusiva ou recusada'); };
+          try {
+            if (process.env.GITHUB_ACTIONS !== 'true' ||
+                process.env.GITHUB_REPOSITORY !== 'christianbiel262319-bot/atendeia' ||
+                process.env.GITHUB_REF !== 'refs/heads/test/cloudinary-real-20261031') fail();
+            const { CLOUDINARY_CLOUD_NAME: cloud, CLOUDINARY_API_KEY: key,
+              CLOUDINARY_API_SECRET: secret, CLOUDINARY_PERMISSION_CLOUD_NAME: expectedCloud,
+              CLOUDINARY_PERMISSION_TEST_KEY: expectedKey, CLOUDINARY_PERMISSION_ADMIN_KEY: admin } = process.env;
+            const all = [cloud, key, secret, expectedCloud, expectedKey, admin];
+            if (!all.every(v => typeof v === 'string' && v.length > 0)) {
+              console.log('Configuracao de identidade incompleta; conferir escopo dos secrets');
+              fail();
+            }
+            if (cloud !== expectedCloud || cloud !== 'oycy40sg' || key !== expectedKey || key === admin || !/^\d+$/.test(key)) fail();
+            console.log('Identidade da chave e ambiente: CONFIRMADA');
+            const auth = 'Basic ' + Buffer.from(key + ':' + secret).toString('base64');
+            console.log('::add-mask::' + auth);
+            const base = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud);
+            async function probe(folder) {
+              const params = new URLSearchParams({asset_folder: folder, max_results: '1'});
+              const response = await fetch(base + '/resources/by_asset_folder?' + params, {
+                method: 'GET', redirect: 'error', headers: {Authorization: auth},
+                signal: AbortSignal.timeout(15000)
+              });
+              if (response.ok) {
+                const data = await response.json();
+                if (!Array.isArray(data.resources)) fail();
+                return {status: response.status, count: data.resources.length, more: Boolean(data.next_cursor)};
+              }
+              if (response.body) await response.body.cancel();
+              return {status: response.status};
+            }
+            stage = 'PASTA_HOMOLOGACAO';
+            const target = 'atendeia-homologação';
+            let result = await probe(target);
+            if (result.status === 404 && target.normalize('NFD') !== target) result = await probe(target.normalize('NFD'));
+            console.log('Homologacao HTTP:', result.status);
+            if (result.status !== 200) fail();
+            console.log('Consulta da pasta autorizada: SUCESSO');
+            let blocked = true;
+            for (const [folder, label] of [['atendeia','ATENDEIA'], ['amostras','AMOSTRAS']]) {
+              stage = 'PASTA_' + label;
+              const other = await probe(folder);
+              console.log(label + ' HTTP:', other.status);
+              if ([401,403].includes(other.status)) console.log(label + ': ACESSO NEGADO');
+              else {
+                blocked = false;
+                if (other.status === 200 && other.count > 0) console.log(label + ': ACESSO A REGISTROS DETECTADO');
+                else console.log(label + ': RESULTADO INCONCLUSIVO');
+              }
+            }
+            stage = 'RESULTADO';
+            if (!blocked) fail();
+            console.log('Isolamento de leitura nas duas pastas verificadas: APROVADO');
+            console.log('Nenhum upload, exclusao, alteracao de permissoes ou acesso ao banco solicitado');
+            console.log('Escrita e exclusao ainda nao testadas');
+          } catch {
+            console.error('Verificacao nao aprovada na etapa:', stage);
+            process.exitCode = 1;
+          }
+          NODE
