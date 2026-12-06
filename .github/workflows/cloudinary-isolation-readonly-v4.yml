@@ -1,0 +1,215 @@
+name: AtendeIA - Validar isolamento Cloudinary v4
+
+on:
+  push:
+    branches:
+      - test/cloudinary-real-20261031
+    paths:
+      - '.github/workflows/cloudinary-isolation-readonly-v4.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atendeia-cloudinary-isolation-readonly
+  cancel-in-progress: false
+
+jobs:
+  conferir-referencia:
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/cloudinary-real-20261031' && github.event.head_commit.message == 'AUTORIZO-VALIDACAO-ISOLAMENTO-CLOUDINARY-V4-20261206'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-permissoes
+    outputs:
+      fingerprint: ${{ steps.referencia.outputs.fingerprint }}
+      sample_root: ${{ steps.referencia.outputs.sample_root }}
+      production_root: ${{ steps.referencia.outputs.production_root }}
+      target_root: ${{ steps.referencia.outputs.target_root }}
+    steps:
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Confirmar referencia e contagens administrativas somente leitura
+        id: referencia
+        env:
+          CLOUDINARY_PERMISSION_CLOUD_NAME: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          CLOUDINARY_PERMISSION_TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+          CLOUDINARY_PERMISSION_ADMIN_KEY: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_KEY }}
+          CLOUDINARY_PERMISSION_ADMIN_SECRET: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_SECRET }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          let stage = 'IDENTIDADE';
+          try {
+            if (process.env.GITHUB_ACTIONS !== 'true' ||
+                process.env.GITHUB_REPOSITORY !== 'christianbiel262319-bot/atendeia' ||
+                process.env.GITHUB_REF !== 'refs/heads/test/cloudinary-real-20261031') throw new Error();
+            const names = ['CLOUDINARY_PERMISSION_CLOUD_NAME', 'CLOUDINARY_PERMISSION_TEST_KEY', 'CLOUDINARY_PERMISSION_ADMIN_KEY', 'CLOUDINARY_PERMISSION_ADMIN_SECRET'];
+            for (const name of names) console.log(name + ': ' + (process.env[name] ? 'PRESENTE' : 'AUSENTE'));
+            const [cloud, test, admin, adminSecret] = names.map(n => process.env[n]);
+            const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, GITHUB_OUTPUT: output } = process.env;
+            if (!cloud || !test || !admin || !adminSecret || !run || !attempt || !output || cloud !== 'oycy40sg' || test === admin || !/^\d+$/.test(test) || !/^\d+$/.test(admin)) throw new Error();
+            const auth = 'Basic ' + Buffer.from(admin + ':' + adminSecret).toString('base64');
+            console.log('::add-mask::' + auth);
+            const base = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud);
+            async function get(path, params = {}) {
+              const url = new URL(base + path);
+              for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+              const response = await fetch(url, {method: 'GET', redirect: 'error', headers: {Authorization: auth}, signal: AbortSignal.timeout(15000)});
+              if (!response.ok) {
+                if (response.body) await response.body.cancel();
+                return {status: response.status};
+              }
+              return {status: response.status, data: await response.json()};
+            }
+            async function count(expression) {
+              const r = await get('/resources/search', {expression, max_results: '1'});
+              if (r.status !== 200) return {status: r.status};
+              const n = r.data?.total_count;
+              if (!Number.isSafeInteger(n) || n < 0 || !Array.isArray(r.data.resources) || r.data.resources.length !== Math.min(n, 1)) { console.log('Formato de contagem inesperado'); throw new Error(); }
+              return {status: 200, count: n};
+            }
+            const exact = p => 'asset_folder="' + p + '"';
+            const descendants = p => 'asset_folder:' + p + '/*';
+            stage = 'LISTAR_PASTAS_RAIZ';
+            const root = await get('/folders', {max_results: '500'});
+            console.log('Pastas raiz HTTP:', root.status);
+            if (root.status !== 200 || !Array.isArray(root.data?.folders) || root.data.next_cursor) throw new Error();
+            const roots = root.data.folders;
+            const norm = v => typeof v === 'string' ? v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim() : '';
+            const safeRoot = p => typeof p === 'string' && /^[a-zA-Z0-9_\-\p{L}\p{M}]+$/u.test(p);
+            stage = 'IDENTIFICAR_PASTAS_RAIZ';
+            const samples = roots.filter(f => ['samples','sample','amostras','amostra'].includes(norm(f.path)));
+            const target = roots.filter(f => norm(f.path) === 'atendeia-homologacao');
+            const production = roots.filter(f => norm(f.path) === 'atendeia');
+            console.log('Pastas raiz:', roots.length, '| homologacao:', target.length, '| atendeia:', production.length, '| amostras:', samples.length);
+            if ([samples, target, production].some(a => a.length !== 1 || !safeRoot(a[0].path))) throw new Error();
+            const sampleRoot = samples[0].path;
+            const targetRoot = target[0].path;
+            const productionRoot = production[0].path;
+            console.log('Raizes confirmadas sem imprimir identificadores');
+            stage = 'HOMOLOGACAO_DIRETA_ADMIN';
+            const direct = await get('/resources/by_asset_folder', {asset_folder: targetRoot, max_results: '1'});
+            console.log('Referencia homologacao direta HTTP:', direct.status);
+            if (direct.status !== 200 || !Array.isArray(direct.data?.resources) || direct.data.resources.length !== 0 || direct.data.next_cursor) throw new Error();
+            const queries = [['ATENDEIA_SUBPASTAS',descendants(productionRoot)],['AMOSTRAS_RAIZ',exact(sampleRoot)],['AMOSTRAS_SUBPASTAS',descendants(sampleRoot)]];
+            const baseline = {};
+            for (const [label, expression] of queries) {
+              stage = 'REFERENCIA_' + label;
+              const r = await count(expression);
+              console.log('Referencia ' + label + ' HTTP: ' + r.status + '; contagem: ' + (r.count ?? 'INCONCLUSIVA'));
+              if (r.status !== 200 || r.count < 1) throw new Error();
+              baseline[label] = r.count;
+            }
+            stage = 'HOMOLOGACAO_BUSCA_ADMIN';
+            const positive = await count(exact(targetRoot));
+            console.log('Referencia homologacao busca HTTP:', positive.status, '| contagem:', positive.count ?? 'INCONCLUSIVA');
+            if (positive.status !== 200 || positive.count !== 0) throw new Error();
+            console.log('Referencia administrativa: dados externos presentes e homologacao vazia');
+            stage = 'PUBLICAR_REFERENCIA';
+            appendFileSync(output, 'sample_root=' + sampleRoot + '\n' + 'target_root=' + targetRoot + '\n' + 'production_root=' + productionRoot + '\n');
+            const fingerprint = createHash('sha256').update(JSON.stringify([run, attempt, cloud, test])).digest('hex');
+            appendFileSync(output, 'fingerprint=' + fingerprint + '\n');
+            console.log('Referencia da chave de testes: CONFIRMADA');
+          } catch {
+            console.error('Referencia nao aprovada na etapa:', stage, '| nenhuma escrita solicitada');
+            process.exitCode = 1;
+          }
+          NODE
+  validar-isolamento:
+    needs: conferir-referencia
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/cloudinary-real-20261031' && github.event.head_commit.message == 'AUTORIZO-VALIDACAO-ISOLAMENTO-CLOUDINARY-V4-20261206'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-homologacao
+    steps:
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Conferir identidade e acesso somente leitura
+        env:
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          EXPECTED_FINGERPRINT: ${{ needs.conferir-referencia.outputs.fingerprint }}
+          EXPECTED_SAMPLE_ROOT: ${{ needs.conferir-referencia.outputs.sample_root }}
+          EXPECTED_PRODUCTION_ROOT: ${{ needs.conferir-referencia.outputs.production_root }}
+          EXPECTED_TARGET_ROOT: ${{ needs.conferir-referencia.outputs.target_root }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          let stage = 'IDENTIDADE';
+          const fail = () => { throw new Error('Validacao inconclusiva ou recusada'); };
+          try {
+            if (process.env.GITHUB_ACTIONS !== 'true' ||
+                process.env.GITHUB_REPOSITORY !== 'christianbiel262319-bot/atendeia' ||
+                process.env.GITHUB_REF !== 'refs/heads/test/cloudinary-real-20261031') fail();
+            const names = ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET', 'EXPECTED_FINGERPRINT'];
+            for (const name of names) console.log(name + ': ' + (process.env[name] ? 'PRESENTE' : 'AUSENTE'));
+            const [cloud, key, secret, expected] = names.map(n => process.env[n]);
+            const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt } = process.env;
+            if (!cloud || !key || !secret || !expected || !run || !attempt || cloud !== 'oycy40sg' || !/^\d+$/.test(key) || !/^[a-f0-9]{64}$/.test(expected)) fail();
+            const fingerprint = createHash('sha256').update(JSON.stringify([run, attempt, cloud, key])).digest('hex');
+            if (fingerprint !== expected) { console.log('Chave de integracao diferente da referencia autorizada'); fail(); }
+            console.log('Identidade da chave e ambiente: CONFIRMADA');
+            const auth = 'Basic ' + Buffer.from(key + ':' + secret).toString('base64');
+            console.log('::add-mask::' + auth);
+            const base = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud);
+            async function get(path, params = {}) {
+              const url = new URL(base + path);
+              for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+              const response = await fetch(url, {method: 'GET', redirect: 'error', headers: {Authorization: auth}, signal: AbortSignal.timeout(15000)});
+              if (!response.ok) {
+                if (response.body) await response.body.cancel();
+                return {status: response.status};
+              }
+              return {status: response.status, data: await response.json()};
+            }
+            async function count(expression) {
+              const r = await get('/resources/search', {expression, max_results: '1'});
+              if (r.status !== 200) return {status: r.status};
+              const n = r.data?.total_count;
+              if (!Number.isSafeInteger(n) || n < 0 || !Array.isArray(r.data.resources) || r.data.resources.length !== Math.min(n, 1)) { console.log('Formato de contagem inesperado'); throw new Error(); }
+              return {status: 200, count: n};
+            }
+            const exact = p => 'asset_folder="' + p + '"';
+            const descendants = p => 'asset_folder:' + p + '/*';
+            const sampleRoot = process.env.EXPECTED_SAMPLE_ROOT;
+            const targetRoot = process.env.EXPECTED_TARGET_ROOT;
+            const productionRoot = process.env.EXPECTED_PRODUCTION_ROOT;
+            const norm = v => typeof v === 'string' ? v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim() : '';
+            const safeRoot = p => typeof p === 'string' && /^[a-zA-Z0-9_\-\p{L}\p{M}]+$/u.test(p);
+            stage = 'REFERENCIA_PASTAS';
+            if (![sampleRoot, targetRoot, productionRoot].every(safeRoot) || !['samples','sample','amostras','amostra'].includes(norm(sampleRoot)) || norm(targetRoot) !== 'atendeia-homologacao' || norm(productionRoot) !== 'atendeia') fail();
+            stage = 'CONTROLE_POSITIVO';
+            const direct = await get('/resources/by_asset_folder', {asset_folder: targetRoot, max_results:'1'});
+            console.log('Pasta autorizada HTTP:', direct.status);
+            if (direct.status !== 200 || !Array.isArray(direct.data?.resources) || direct.data.resources.length !== 0 || direct.data.next_cursor) fail();
+            const positive = await count(exact(targetRoot));
+            console.log('Busca na pasta autorizada HTTP:', positive.status);
+            if (positive.status !== 200 || positive.count !== 0) fail();
+            const queries = [['ATENDEIA_SUBPASTAS',descendants(productionRoot)],['AMOSTRAS_RAIZ',exact(sampleRoot)],['AMOSTRAS_SUBPASTAS',descendants(sampleRoot)]];
+            let blocked = true;
+            for (const [label, expression] of queries) {
+              stage = label;
+              const r = await count(expression);
+              console.log(label + ' HTTP: ' + r.status + '; contagem: ' + (r.count ?? 'NAO_DISPONIVEL'));
+              if (r.status === 403) console.log(label + ': ACESSO NEGADO');
+              else if (r.status === 200 && r.count === 0) console.log(label + ': NENHUM REGISTRO VISIVEL');
+              else { blocked = false; console.log(label + ': ACESSO DETECTADO OU RESULTADO INCONCLUSIVO'); }
+            }
+            stage = 'RESULTADO';
+            if (!blocked) fail();
+            console.log('Visibilidade nas consultas de busca verificadas: APROVADA');
+            console.log('Nao comprova isolamento integral de outros endpoints, escrita ou exclusao');
+            console.log('Nenhuma escrita, download de imagem ou acesso ao banco solicitado');
+          } catch {
+            console.error('Verificacao nao aprovada na etapa:', stage);
+            process.exitCode = 1;
+          }
+          NODE
