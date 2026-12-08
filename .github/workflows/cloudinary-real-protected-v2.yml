@@ -1,0 +1,289 @@
+name: AtendeIA - Cloudinary real protegido V2
+
+on:
+  push:
+    branches:
+      - test/cloudinary-real-20261031
+    paths:
+      - '.github/cloudinary-approval/run-protected-v2-20261207.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atendeia-cloudinary-isolated-tests
+  cancel-in-progress: false
+
+env:
+  BASE_COMMIT: 44af18a4361d71d2dc6da8bd1aa548b397c96498
+  BASE_TREE: debca38233bd656a62432b849c6e9766f63366fb
+
+jobs:
+  autorizacao:
+    if: >-
+      github.repository == 'christianbiel262319-bot/atendeia' &&
+      github.ref == 'refs/heads/test/cloudinary-real-20261031' &&
+      github.actor == 'christianbiel262319-bot' &&
+      github.triggering_actor == 'christianbiel262319-bot' &&
+      github.run_attempt == '1' &&
+      github.event.head_commit.message == 'AUTORIZO-CLOUDINARY-REAL-PROTEGIDO-V2-20261207' &&
+      github.event.forced == false && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Conferir commit de autorizacao sem secrets
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Bloquear alteracoes nao autorizadas
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/cloudinary-real-protected-v2.yml
+          marker=.github/cloudinary-approval/run-protected-v2-20261207.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$EVENT_BEFORE"
+          test "$(git rev-parse HEAD^^)" = "$BASE_COMMIT"
+          test "$(git rev-parse "$BASE_COMMIT^{tree}")" = "$BASE_TREE"
+          test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          test "$(git diff --name-status "$BASE_COMMIT" HEAD^)" = "$(printf 'A\t%s' "$workflow")"
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          test "$(cat "$marker")" = 'AUTORIZO-CLOUDINARY-REAL-PROTEGIDO-V2-20261207'
+          echo 'Autorizacao exclusiva e codigo de referencia confirmados.'
+
+  referencia:
+    needs: autorizacao
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-permissoes
+    outputs:
+      fingerprint: ${{ steps.referencia.outputs.fingerprint }}
+    steps:
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Referencia administrativa exclusivamente GET
+        id: referencia
+        env:
+          CLOUD: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+          ADMIN_KEY: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_KEY }}
+          ADMIN_SECRET: ${{ secrets.CLOUDINARY_PERMISSION_ADMIN_SECRET }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          const e = process.env;
+          let stage = 'identidade';
+          try {
+            if (e.CLOUD !== 'oycy40sg' || !/^\d+$/.test(e.TEST_KEY ?? '') ||
+                !/^\d+$/.test(e.ADMIN_KEY ?? '') || !e.ADMIN_SECRET ||
+                e.TEST_KEY === e.ADMIN_KEY || !e.GITHUB_RUN_ID || !e.GITHUB_RUN_ATTEMPT) throw Error();
+            const auth = 'Basic ' + Buffer.from(e.ADMIN_KEY + ':' + e.ADMIN_SECRET).toString('base64');
+            console.log('::add-mask::' + auth);
+            async function get(path, params) {
+              const url = new URL('https://api.cloudinary.com/v1_1/' + e.CLOUD + path);
+              for (const [key, val] of Object.entries(params)) url.searchParams.set(key, val);
+              const r = await fetch(url, {method:'GET', redirect:'error', headers:{Authorization:auth}, signal:AbortSignal.timeout(15000)});
+              if (r.status !== 200) { await r.body?.cancel(); throw Error(); }
+              return r.json();
+            }
+            stage = 'raizes';
+            const roots = await get('/folders', {max_results:'500'});
+            if (!Array.isArray(roots.folders) || roots.next_cursor ||
+                !['atendeia-homologacao','atendeia','samples'].every(p => roots.folders.filter(f=>f.path===p).length===1)) throw Error();
+            stage = 'pasta de teste vazia';
+            const direct = await get('/resources/by_asset_folder',{asset_folder:'atendeia-homologacao',max_results:'1'});
+            if (!Array.isArray(direct.resources) || direct.resources.length || direct.next_cursor) throw Error();
+            async function count(expression) {
+              const d = await get('/resources/search',{expression,max_results:'1'});
+              if (!Number.isSafeInteger(d.total_count) || d.total_count < 0 ||
+                  !Array.isArray(d.resources) || d.resources.length !== Math.min(1,d.total_count)) throw Error();
+              return d.total_count;
+            }
+            if (await count('asset_folder="atendeia-homologacao"') !== 0 ||
+                await count('asset_folder:atendeia-homologacao/*') !== 0) throw Error();
+            stage = 'controles externos';
+            for (const q of ['asset_folder:atendeia/*','asset_folder="samples"','asset_folder:samples/*']) {
+              if (await count(q) < 1) throw Error();
+            }
+            stage = 'referencia';
+            // Same run-bound comparison as V4; never emit the key or its unsalted hash.
+            const fingerprint = createHash('sha256').update(JSON.stringify([e.GITHUB_RUN_ID,e.GITHUB_RUN_ATTEMPT,e.CLOUD,e.TEST_KEY])).digest('hex');
+            appendFileSync(e.GITHUB_OUTPUT,'fingerprint='+fingerprint+'\n');
+            console.log('Referencia independente aprovada. Somente consultas GET.');
+          } catch { console.error('Referencia recusada: '+stage); process.exitCode=1; }
+          NODE
+
+  homologacao:
+    needs: [autorizacao, referencia]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: atendeia-cloudinary-homologacao
+    defaults:
+      run:
+        shell: bash
+        working-directory: platform/apps/api
+    steps:
+      - name: Checkout do codigo exato auditado
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 44af18a4361d71d2dc6da8bd1aa548b397c96498
+          persist-credentials: false
+      - name: Conferir arvore e preparar evidencia privada
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$BASE_TREE"
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/atendeia-cloudinary-v2"
+      - name: Node 24 sem cache
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Instalar dependencias sem secrets de provedores
+        working-directory: platform
+        run: npm ci --include=dev
+      - name: Gerar Prisma sem conectar ao banco
+        working-directory: platform
+        env:
+          DATABASE_URL: postgresql://unused:unused@localhost/atendeia_test
+        run: npm run db:generate
+      - name: Testes locais das protecoes sem credenciais reais
+        working-directory: platform
+        env:
+          NODE_ENV: test
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+          ATENDEIA_RUN_CLOUDINARY_LIVE: 'false'
+        run: npm run test --workspace @atendeia/api -- tests/cloudinary-fixture-guards.test.ts
+      - name: Validar identidade e executar somente integracao autorizada
+        id: real
+        env:
+          ATENDEIA_ACCEPTANCE_DATABASE_URL: ${{ secrets.ATENDEIA_ACCEPTANCE_DATABASE_URL }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          EXPECTED_FINGERPRINT: ${{ needs.referencia.outputs.fingerprint }}
+          ATENDEIA_CLOUDINARY_EXPECTED_CLOUD: oycy40sg
+          ATENDEIA_CLOUDINARY_SAMPLE_ROOT: samples
+          ATENDEIA_EVIDENCE_KEY: ${{ secrets.ATENDEIA_CLOUDINARY_EVIDENCE_KEY }}
+        run: |
+          umask 077
+          node --input-type=module <<'NODE'
+          import { createHash, timingSafeEqual } from 'node:crypto';
+          import { spawnSync } from 'node:child_process';
+          import { openSync, closeSync } from 'node:fs';
+          const e = process.env;
+          let stage = 'preflight local';
+          try {
+            const key = e.CLOUDINARY_API_KEY;
+            if (e.CLOUDINARY_CLOUD_NAME !== 'oycy40sg' || !/^\d+$/.test(key ?? '') ||
+                !e.CLOUDINARY_API_SECRET || !e.ATENDEIA_ACCEPTANCE_DATABASE_URL ||
+                !/^[a-f0-9]{64}$/.test(e.EXPECTED_FINGERPRINT ?? '') ||
+                !/^[a-f0-9]{64}$/.test(e.ATENDEIA_EVIDENCE_KEY ?? '')) throw Error();
+            const actual = createHash('sha256').update(JSON.stringify([e.GITHUB_RUN_ID,e.GITHUB_RUN_ATTEMPT,e.CLOUDINARY_CLOUD_NAME,key])).digest();
+            if (!timingSafeEqual(actual,Buffer.from(e.EXPECTED_FINGERPRINT,'hex'))) throw Error();
+            const u = new URL(e.ATENDEIA_ACCEPTANCE_DATABASE_URL);
+            if (!['postgres:','postgresql:'].includes(u.protocol) ||
+                u.hostname !== 'ep-aged-sea-afmt0kin.c-2.us-west-2.aws.neon.tech' ||
+                u.pathname !== '/atendeia_homologacao' || (u.port && u.port !== '5432') ||
+                !u.username || !u.password || u.hash) throw Error();
+            const allowed = {sslmode:['require','verify-ca','verify-full'],channel_binding:['prefer','require'],schema:['public']};
+            if (![...u.searchParams].every(([k,v])=>Object.hasOwn(allowed,k)&&allowed[k].includes(v)&&u.searchParams.getAll(k).length===1)) throw Error();
+            const directory=e.RUNNER_TEMP+'/atendeia-cloudinary-v2';
+            const childEnv={...e, ATENDEIA_RUN_CLOUDINARY_LIVE:'true',
+              ATENDEIA_CLOUDINARY_TEST_KEY_SHA256:createHash('sha256').update(key).digest('hex'),
+              ATENDEIA_TEST_EVIDENCE_DIR:directory};
+            delete childEnv.ATENDEIA_EVIDENCE_KEY;
+            delete childEnv.EXPECTED_FINGERPRINT;
+            stage='teste real';
+            console.log('Identidade independente e destino Neon conferidos. Iniciando suite exclusiva.');
+            const fd=openSync(directory+'/runner-private.log','wx',0o600);
+            let result;
+            try { result=spawnSync('npm',['run','test:neon-proxy','--','--cloudinary'],{env:childEnv,stdio:['ignore',fd,fd]}); }
+            finally { closeSync(fd); }
+            if(result.error || result.status!==0) throw Error();
+            console.log('Runner finalizado; verificacao das evidencias ainda obrigatoria.');
+          } catch { console.error('Execucao bloqueada ou incompleta: '+stage); process.exitCode=1; }
+          NODE
+      - name: Resumo publico minimo sem identificadores e sem credenciais
+        id: resumo
+        if: always() && steps.real.outcome != 'skipped'
+        env:
+          ATENDEIA_CI_TEST_OUTCOME: ${{ steps.real.outcome }}
+        run: |
+          umask 077
+          export ATENDEIA_TEST_EVIDENCE_DIR="$RUNNER_TEMP/atendeia-cloudinary-v2"
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process';
+          import { readFileSync,writeFileSync } from 'node:fs';
+          const dir=process.env.ATENDEIA_TEST_EVIDENCE_DIR;
+          const r=spawnSync(process.execPath,['scripts/test-support/cloudinary-ci-summary.mjs'],{stdio:'ignore'});
+          let x={};
+          try { x=JSON.parse(readFileSync(dir+'/safe-summary.json','utf8')); } catch {}
+          const passed=r.status===0 && x.status==='passed' && x.testsPassed===1 && x.testsFailed===0 && x.tablesCompared===32 && x.originalDataPreserved===true && x.disposableAssetsConfirmed===2 && x.disposableAssetsRemoved===2 && x.disposableAssetsRemaining===0;
+          const n=k=>Number.isSafeInteger(x[k])&&x[k]>=0?x[k]:null;
+          let diagnostic=passed?'none':'runner_not_started_or_evidence_unavailable';
+          try {
+            const log=readFileSync(dir+'/runner-private.log','utf8');
+            if (!passed) {
+              diagnostic='runner_failed_or_evidence_incomplete';
+              const checks=[
+                [/Migration history does not match local files/,'migration_history_mismatch'],
+                [/Cleanup queue is not empty|empty cleanup queue/,'cleanup_queue_not_empty'],
+                [/Cloudinary read isolation or empty fixture folder could not be confirmed/,'isolation_not_confirmed'],
+                [/Cloudinary isolation verification failed/,'isolation_http_failure'],
+                [/Disposable upload failed \(HTTP 403/,'upload_forbidden_403'],
+                [/Disposable upload failed/,'upload_failed'],
+                [/Cloudinary destroy was not confirmed/,'destroy_not_confirmed'],
+                [/Cloudinary resource verification failed/,'resource_lookup_failed'],
+                [/Data preservation check failed/,'database_preservation_failed']
+              ];
+              diagnostic=checks.find(([pattern])=>pattern.test(log))?.[1]??diagnostic;
+            }
+          } catch {}
+          const safe={status:passed?'passed':'failed_or_incomplete',diagnostic,testsPassed:n('testsPassed'),testsFailed:n('testsFailed'),tablesCompared:n('tablesCompared'),originalDataPreserved:typeof x.originalDataPreserved==='boolean'?x.originalDataPreserved:null,disposableAssetsConfirmed:n('disposableAssetsConfirmed'),disposableAssetsRemoved:n('disposableAssetsRemoved'),disposableAssetsRemaining:n('disposableAssetsRemaining')};
+          writeFileSync(dir+'/public-summary.json',JSON.stringify(safe,null,2)+'\n',{mode:0o600});
+          console.log(JSON.stringify(safe));
+          if(!passed) process.exitCode=1;
+          NODE
+      - name: Criptografar manifesto para eventual recuperacao
+        if: always() && steps.real.outcome != 'skipped'
+        env:
+          ATENDEIA_EVIDENCE_KEY: ${{ secrets.ATENDEIA_CLOUDINARY_EVIDENCE_KEY }}
+        run: |
+          umask 077
+          node --input-type=module <<'NODE'
+          import { createCipheriv,randomBytes } from 'node:crypto';
+          import { existsSync,readFileSync,writeFileSync } from 'node:fs';
+          const dir=process.env.RUNNER_TEMP+'/atendeia-cloudinary-v2';
+          const file=dir+'/cloudinary-manifest.json';
+          if (!existsSync(file)) { console.log('Manifesto nao criado; nenhuma evidencia de upload disponivel.'); process.exit(0); }
+          const hex=process.env.ATENDEIA_EVIDENCE_KEY??'';
+          if(!/^[a-f0-9]{64}$/.test(hex)) { console.error('Chave de evidencia indisponivel.'); process.exit(1); }
+          const iv=randomBytes(12);
+          const cipher=createCipheriv('aes-256-gcm',Buffer.from(hex,'hex'),iv);
+          const data=Buffer.concat([cipher.update(readFileSync(file)),cipher.final()]);
+          writeFileSync(dir+'/manifest-encrypted.json',JSON.stringify({algorithm:'aes-256-gcm',iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:data.toString('base64')})+'\n',{mode:0o600,flag:'wx'});
+          console.log('Manifesto criptografado; nenhum identificador publicado em claro.');
+          NODE
+      - name: Guardar somente resumo publico e manifesto criptografado
+        if: always() && steps.real.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: atendeia-cloudinary-v2-evidencias-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/atendeia-cloudinary-v2/public-summary.json
+            ${{ runner.temp }}/atendeia-cloudinary-v2/manifest-encrypted.json
+          if-no-files-found: error
+          retention-days: 7
