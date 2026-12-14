@@ -1,0 +1,221 @@
+name: AtendeIA - Recuperacao Cloudinary exclusao protegida V1
+on:
+  push:
+    branches: [test/cloudinary-real-20261031]
+    paths: ['.github/cloudinary-approval/run-recovery-destroy-20261214.txt']
+permissions: {}
+concurrency:
+  group: atendeia-cloudinary-isolated-tests
+  cancel-in-progress: false
+jobs:
+  autorizacao:
+    if: >-
+      github.repository == 'christianbiel262319-bot/atendeia' &&
+      github.ref == 'refs/heads/test/cloudinary-real-20261031' &&
+      github.actor == 'christianbiel262319-bot' &&
+      github.triggering_actor == 'christianbiel262319-bot' &&
+      github.run_attempt == '1' && github.event.forced == false &&
+      github.event.deleted == false &&
+      github.event.head_commit.message == 'AUTORIZO-CLOUDINARY-RECUPERACAO-EXCLUSAO-20261214'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Conferir autorizacao e historico sem secrets
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          base=eea3efb61f2b62aa89a57ccece8afd708c19fd86
+          marker=.github/cloudinary-approval/run-recovery-destroy-20261214.txt
+          workflow=.github/workflows/cloudinary-recovery-destroy-v1.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$BEFORE"
+          test "$(git rev-parse HEAD^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          test "$(git diff --name-status "$base" HEAD^)" = "$(printf 'A\t%s' "$workflow")"
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          test "$(cat "$marker")" = AUTORIZO-CLOUDINARY-RECUPERACAO-EXCLUSAO-20261214
+          echo 'Autorizacao exclusiva de exclusao confirmada.'
+  referencia:
+    needs: autorizacao
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: atendeia-cloudinary-permissoes
+    outputs:
+      fingerprint: ${{ steps.ref.outputs.fingerprint }}
+    steps:
+      - id: ref
+        name: Confirmar identidade de referencia sem chave administrativa
+        env:
+          CLOUD: ${{ secrets.CLOUDINARY_PERMISSION_CLOUD_NAME }}
+          TEST_KEY: ${{ secrets.CLOUDINARY_PERMISSION_TEST_KEY }}
+        run: |
+          node <<'NODE'
+          const {createHash}=require('node:crypto');
+          const {appendFileSync}=require('node:fs');
+          const e=process.env;
+          if(e.CLOUD!=='oycy40sg'||!/^\d+$/.test(e.TEST_KEY??''))process.exit(1);
+          const h=createHash('sha256').update(JSON.stringify([e.GITHUB_RUN_ID,e.GITHUB_RUN_ATTEMPT,e.CLOUD,e.TEST_KEY])).digest('hex');
+          appendFileSync(e.GITHUB_OUTPUT,'fingerprint='+h+'\n');
+          console.log('Referencia da chave restrita confirmada.');
+          NODE
+  recuperacao:
+    needs: [autorizacao, referencia]
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: atendeia-cloudinary-homologacao
+    steps:
+      - name: Recuperar exclusivamente o artefato original
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          umask 077
+          dir="$RUNNER_TEMP/atendeia-recovery"
+          mkdir -m 700 "$dir"
+          curl --silent --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            -o "$dir/evidence.zip" 'https://api.github.com/repos/christianbiel262319-bot/atendeia/actions/artifacts/16232994491/zip'
+          python3 <<'PY'
+          import hashlib, os, pathlib, zipfile
+          d=pathlib.Path(os.environ['RUNNER_TEMP'])/'atendeia-recovery'
+          try:
+              with zipfile.ZipFile(d/'evidence.zip') as z:
+                  files=[i for i in z.infolist() if i.filename=='manifest-encrypted.json']
+                  assert len(files)==1 and 0<files[0].file_size<100000
+                  data=z.read(files[0])
+              assert hashlib.sha256(data).hexdigest()=='1bddbe1e29667f23249fe3498081bda810db91380b1e037b4b61b745badc1309'
+              with (d/'manifest-encrypted.json').open('xb') as f: f.write(data)
+          except Exception:
+              raise SystemExit('Artefato indisponivel ou integridade nao confirmada.') from None
+          print('Manifesto original conferido por SHA-256.')
+          PY
+      - name: Autenticar manifesto e remover somente os dois ativos autorizados
+        env:
+          CLOUD: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          TEST_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          TEST_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          EVIDENCE_KEY: ${{ secrets.ATENDEIA_CLOUDINARY_EVIDENCE_KEY }}
+          EXPECTED: ${{ needs.referencia.outputs.fingerprint }}
+        run: |
+          umask 077
+          node --input-type=module <<'NODE'
+          import {createHash,createDecipheriv,timingSafeEqual} from 'node:crypto';
+          import {readFileSync} from 'node:fs';
+          const e=process.env;
+          const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+          const aid=/^[A-Za-z0-9_-]{1,128}$/;
+          let stage='identidade da chave';
+          try {
+            if(e.GITHUB_RUN_ATTEMPT!=='1'||e.CLOUD!=='oycy40sg'||!/^\d+$/.test(e.TEST_KEY??'')||!e.TEST_SECRET||! /^[a-f0-9]{64}$/.test(e.EVIDENCE_KEY??'')||! /^[a-f0-9]{64}$/.test(e.EXPECTED??''))throw Error();
+            const h=createHash('sha256').update(JSON.stringify([e.GITHUB_RUN_ID,e.GITHUB_RUN_ATTEMPT,e.CLOUD,e.TEST_KEY])).digest();
+            if(!timingSafeEqual(h,Buffer.from(e.EXPECTED,'hex')))throw Error();
+            stage='manifesto autenticado';
+            const m=JSON.parse(readFileSync(e.RUNNER_TEMP+'/atendeia-recovery/manifest-encrypted.json','utf8'));
+            const iv=Buffer.from(m.iv,'base64'),tag=Buffer.from(m.tag,'base64');
+            if(m.algorithm!=='aes-256-gcm'||iv.length!==12||tag.length!==16)throw Error();
+            const d=createDecipheriv(m.algorithm,Buffer.from(e.EVIDENCE_KEY,'hex'),iv);d.setAuthTag(tag);
+            const r=JSON.parse(Buffer.concat([d.update(Buffer.from(m.ciphertext,'base64')),d.final()]).toString('utf8'));
+            const f=r.fixtures;
+            if(!Array.isArray(f)||f.length!==2||!uuid.test(r.runId)||!Array.isArray(r.remaining)||!Array.isArray(r.attemptedPublicIds)||r.remaining.length!==2||r.attemptedPublicIds.length!==2||new Set(f.map(x=>x.assetId)).size!==2||new Set(f.map(x=>x.publicId)).size!==2||!f.every(x=>x.runId===r.runId&&uuid.test(x.tenantId)&&typeof x.assetId==='string'&&aid.test(x.assetId)&&x.assetFolder==='atendeia-homologacao'&&x.tag==='atendeia_hml_'+r.runId&&['shared','isolated'].some(l=>x.publicId===`atendeia/${x.tenantId}/homologation-${r.runId}/${l}`)&&x.creationConfirmed===true&&x.removalConfirmed===false&&r.remaining.includes(x.publicId)&&r.attemptedPublicIds.includes(x.publicId)))throw Error();
+            if(new Set(f.map(x=>x.tenantId)).size!==2||new Set(f.map(x=>x.publicId.split('/').at(-1))).size!==2)throw Error();
+            console.log('Manifesto autenticado e duas identidades validadas.');
+            stage='consultas GET';
+            const auth='Basic '+Buffer.from(e.TEST_KEY+':'+e.TEST_SECRET).toString('base64');
+            console.log('::add-mask::'+auth);
+            // The only mutating request is signed /asset/destroy for one validated asset ID.
+            // No retries of POST, no public-ID deletion, no fallback to Admin API.
+            function category(message,http){
+              const v=typeof message==='string'?message.slice(0,4096).toLowerCase():'';
+              if(/signature|timestamp/.test(v))return 'signature_or_timestamp';
+              if(/invalid api key|unknown api key|invalid api secret|authentication/.test(v)||http===401)return 'authentication';
+              if(/not permitted|not allowed|forbidden|denied|permission/.test(v)||http===403)return 'permission';
+              if(/asset.id|public.id|required parameter|missing parameter/.test(v))return 'identifier_or_parameter';
+              if(http===404)return 'not_found';
+              if(http===429)return 'rate_limit';
+              if(http>=500)return 'provider_error';
+              return 'unclassified';
+            }
+            const root='https://api.cloudinary.com/v1_1/oycy40sg';
+            async function get(path,x){
+              let http=null;
+              try {
+                const url=new URL(root+path);
+                url.searchParams.set('tags','true');
+                const res=await fetch(url,{method:'GET',redirect:'error',headers:{Authorization:auth},signal:AbortSignal.timeout(15000)});
+                http=res.status;
+                const v=await res.json();
+                if(http===404&&typeof v?.error?.message==='string'&&/^(resource|asset) not found\b/i.test(v.error.message))return {http,state:'absent'};
+                if(http!==200)return {http,state:'unknown',category:category(v?.error?.message,http)};
+                const ok=v.asset_id===x.assetId&&v.public_id===x.publicId&&v.asset_folder===x.assetFolder&&v.resource_type==='image'&&v.type==='upload'&&Array.isArray(v.tags)&&v.tags.includes(x.tag);
+                return {http,state:ok?'match':'mismatch'};
+              }catch{return {http,state:'unknown',category:'transport_or_response'};}
+            }
+            async function lookup(x){
+              const byAsset=await get('/resources/'+encodeURIComponent(x.assetId),x);
+              const byPublic=await get('/resources/image/upload/'+encodeURIComponent(x.publicId),x);
+              return {byAsset,byPublic};
+            }
+            const matches=o=>o.byAsset.state==='match'&&o.byPublic.state==='match';
+            const absent=o=>o.byAsset.state==='absent'&&o.byPublic.state==='absent';
+            function audit(fixture,phase,details){console.log(JSON.stringify({fixture,phase,...details}));}
+            stage='preflight de ambos os ativos';
+            for(const [i,x] of f.entries()){
+              const state=await lookup(x);audit(i+1,'preflight',state);
+              if(!matches(state))throw Error();
+            }
+            let confirmed=0,attempts=0;
+            for(const [i,x] of f.entries()){
+              stage='revalidacao antes da exclusao';
+              const state=await lookup(x);audit(i+1,'pre_destroy',state);
+              if(!matches(state))throw Error();
+              stage='exclusao por asset_id';
+              // asset_id and timestamp are the only signed fields; SHA-1 per Upload API.
+              const timestamp=String(Math.floor(Date.now()/1000));
+              const signature=createHash('sha1').update('asset_id='+x.assetId+'&timestamp='+timestamp+e.TEST_SECRET).digest('hex');
+              console.log('::add-mask::'+signature);
+              const body=new URLSearchParams({asset_id:x.assetId,timestamp,api_key:e.TEST_KEY,signature});
+              let http=null,accepted=false,reason='transport_or_response';
+              attempts++;
+              try{
+                const res=await fetch(root+'/asset/destroy',{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(15000)});
+                http=res.status;
+                const v=await res.json();
+                accepted=http===200&&v?.result==='ok';
+                reason=accepted?'accepted':category(v?.error?.message,http);
+              }catch{}
+              audit(i+1,'destroy',{http,accepted,category:reason});
+              // Always check remote state once after a POST, even if it failed.
+              stage='confirmacao posterior';
+              let after=await lookup(x);audit(i+1,'post_destroy',after);
+              if(accepted){
+                // Only poll GET when both states are either exact match or explicit absence.
+                for(let retry=0;retry<2&&!absent(after)&&[after.byAsset,after.byPublic].every(v=>['match','absent'].includes(v.state));retry++){
+                  await new Promise(resolve=>setTimeout(resolve,1000));
+                  after=await lookup(x);audit(i+1,'post_destroy_poll',after);
+                }
+              }
+              if(!accepted||!absent(after)){
+                console.log(JSON.stringify({status:'blocked_or_inconclusive',attempts,confirmed,remainingUnconfirmed:2-confirmed}));
+                throw Error();
+              }
+              confirmed++;
+              audit(i+1,'confirmed',{accepted:true,absentByAssetAndPublic:true});
+            }
+            console.log(JSON.stringify({status:'recovery_passed',attempts,confirmed,remainingUnconfirmed:2-confirmed}));
+            if(attempts!==2||confirmed!==2)throw Error();
+          }catch{console.error('Recuperacao interrompida: '+stage);process.exitCode=1;}
+          NODE
+      - name: Remover copia temporaria local
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/atendeia-recovery"
