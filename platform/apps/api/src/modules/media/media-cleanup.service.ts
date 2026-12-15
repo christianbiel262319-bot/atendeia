@@ -3,7 +3,7 @@ import { env } from "../../config/env.js";
 import { logger } from "../../config/logger.js";
 import { prisma } from "../../infra/database/prisma.js";
 import type { TenantContext } from "../../core/tenant/tenant-context.js";
-import { cloudinarySignature } from "./cloudinary-signature.js";
+import { CloudinaryProviderError, destroyVerifiedCloudinaryAsset, isCloudinaryAssetId } from "./cloudinary-provider.js";
 
 /**
  * Durable cleanup request. Enqueue in the SAME database transaction that
@@ -16,7 +16,7 @@ export async function scheduleMediaCleanup(
 ): Promise<void> {
   const asset = await tx.mediaAsset.findFirst({
     where: { id: mediaAssetId, tenantId: context.tenantId },
-    select: { id: true, publicId: true, resourceType: true },
+    select: { id: true, publicId: true, resourceType: true, cloudinaryAssetId: true },
   });
   if (!asset || !asset.publicId.startsWith(`atendeia/${context.tenantId}/`)) return;
   await tx.mediaCleanupTask.upsert({
@@ -26,6 +26,7 @@ export async function scheduleMediaCleanup(
       mediaAssetId,
       publicId: asset.publicId,
       resourceType: asset.resourceType,
+      cloudinaryAssetId: asset.cloudinaryAssetId,
     },
     update: {}, // Never revoke a worker lease when another product unlinks the same image.
   });
@@ -42,6 +43,11 @@ export function mediaCleanupRetryDelay(attempts: number): number {
 export async function lockMediaIdentity(tx: Prisma.TransactionClient, tenantId: string, publicId: string): Promise<void> {
   // Registration and retirement must serialize even after the MediaAsset row is gone.
   await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${tenantId}:${publicId}`}, 0))::text`;
+}
+
+// The immutable provider identity is also serialized across tenants/public IDs.
+export async function lockCloudinaryAssetIdentity(tx: Prisma.TransactionClient, assetId: string): Promise<void> {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`cloudinary-asset:${assetId}`}, 0))::text`;
 }
 
 export async function runMediaCleanupOnce(): Promise<boolean> {
@@ -72,14 +78,21 @@ export async function runMediaCleanupOnce(): Promise<boolean> {
         !["image", "video", "raw"].includes(task.resourceType)) {
       throw new Error("Invalid cleanup identity");
     }
+    const cloudinaryAssetId = task.cloudinaryAssetId;
+    if (!isCloudinaryAssetId(cloudinaryAssetId)) {
+      // Legacy rows have no verified provider identity. Never guess it or retire/delete them.
+      throw new CloudinaryProviderError("identity", "missing_immutable_id");
+    }
     const state = await prisma.$transaction(async (tx) => {
       await lockMediaIdentity(tx, task.tenantId, task.publicId);
+      await lockCloudinaryAssetIdentity(tx, cloudinaryAssetId);
       const owned = await tx.mediaCleanupTask.findFirst({ where: ownedTask });
       if (!owned || owned.completedAt) return "STALE" as const;
+      if (owned.cloudinaryAssetId !== cloudinaryAssetId || owned.tenantId !== task.tenantId || owned.publicId !== task.publicId || owned.resourceType !== task.resourceType || owned.mediaAssetId !== task.mediaAssetId) throw new Error("Cleanup task identity changed");
       const identity = await tx.mediaAsset.findFirst({
         where: { tenantId: task.tenantId, publicId: task.publicId },
       });
-      if (identity && (identity.id !== task.mediaAssetId || identity.resourceType !== task.resourceType)) {
+      if (identity && (identity.id !== task.mediaAssetId || identity.resourceType !== task.resourceType || identity.cloudinaryAssetId !== cloudinaryAssetId)) {
         throw new Error("Cleanup asset identity changed");
       }
       // DELETE is committed BEFORE invoking Cloudinary, so the FK prevents any
@@ -114,14 +127,21 @@ export async function runMediaCleanupOnce(): Promise<boolean> {
       return true;
     }
 
-    await destroyCloudinaryAsset(task.publicId, task.resourceType);
+    await destroyVerifiedCloudinaryAsset({
+      cloudName: env.CLOUDINARY_CLOUD_NAME,
+      apiKey: env.CLOUDINARY_API_KEY,
+      apiSecret: env.CLOUDINARY_API_SECRET,
+    }, { tenantId: task.tenantId, publicId: task.publicId, resourceType: task.resourceType, cloudinaryAssetId });
     // Keep the tombstone: old signed upload responses must not resurrect deleted media.
     await prisma.mediaCleanupTask.updateMany({
       where: ownedTask, data: { completedAt: new Date(), leasedUntil: null },
     });
     return true;
   } catch (error) {
-    logger.warn({ taskId: task.id, tenantId: task.tenantId, error }, "Cloudinary media cleanup deferred");
+    const diagnostic = error instanceof CloudinaryProviderError
+      ? { stage: error.stage, category: error.category, http: error.http }
+      : { stage: "database_or_identity", category: "cleanup_deferred" };
+    logger.warn({ taskId: task.id, tenantId: task.tenantId, ...diagnostic }, "Cloudinary media cleanup deferred");
     await prisma.mediaCleanupTask.updateMany({
       where: ownedTask,
       data: {
@@ -130,36 +150,6 @@ export async function runMediaCleanupOnce(): Promise<boolean> {
       },
     });
     return true;
-  }
-}
-
-async function destroyCloudinaryAsset(publicId: string, resourceType: string): Promise<void> {
-  if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
-    throw new Error("Cloudinary is not configured");
-  }
-  if (!["image", "video", "raw"].includes(resourceType)) throw new Error("Unsupported Cloudinary resource type");
-  if (!publicId.startsWith("atendeia/")) throw new Error("Invalid Cloudinary public ID");
-  const timestamp = Math.floor(Date.now() / 1_000);
-  const body = new URLSearchParams({
-    public_id: publicId,
-    timestamp: String(timestamp),
-    api_key: env.CLOUDINARY_API_KEY,
-    signature: cloudinarySignature({ public_id: publicId, timestamp }, env.CLOUDINARY_API_SECRET),
-  });
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(env.CLOUDINARY_CLOUD_NAME)}/${resourceType}/destroy`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body,
-      signal: AbortSignal.timeout(20_000),
-    },
-  );
-  if (!response.ok) throw new Error(`Cloudinary destroy returned HTTP ${response.status}`);
-  const payload: unknown = await response.json();
-  if (!payload || typeof payload !== "object" || !("result" in payload) ||
-    (payload.result !== "ok" && payload.result !== "not found")) {
-    throw new Error("Cloudinary did not confirm deletion");
   }
 }
 

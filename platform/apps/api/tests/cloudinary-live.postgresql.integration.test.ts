@@ -11,6 +11,7 @@ import {
   cloudinarySignature,
 } from "../src/modules/media/media.service.js";
 import { runMediaCleanupOnce } from "../src/modules/media/media-cleanup.service.js";
+import { CloudinaryProviderError, destroyVerifiedCloudinaryAsset } from "../src/modules/media/cloudinary-provider.js";
 import {
   CLOUDINARY_FIXTURE_FOLDER,
   assertCloudinaryCredentials,
@@ -278,57 +279,37 @@ suite("real Cloudinary with disposable images and real PostgreSQL", () => {
   }
 
   async function confirmRemoval(credentials: Credentials, publicId: string) {
-    if (
-      !deletionAccepted.has(publicId) ||
-      (await lookup(credentials, publicId))
-    ) {
-      throw new Error(
-        "Cloudinary did not confirm removal of the disposable image",
-      );
+    const fixture = owned.get(publicId);
+    if (!fixture || !deletionAccepted.has(publicId) || (await lookup(credentials, publicId))) {
+      throw new Error("Cloudinary did not confirm removal of the disposable image");
+    }
+    const response = await adminGet(credentials, `/resources/${encodeURIComponent(fixture.assetId)}`, {});
+    if (response.status !== 404) { await response.body?.cancel(); throw new Error("Immutable identity still visible"); }
+    const { error } = await cloudinaryJson(response);
+    if (!error || typeof error !== "object" || !("message" in error) || typeof error.message !== "string" || !/^(resource|asset) not found\b/iu.test(error.message)) {
+      throw new Error("Immutable identity absence not confirmed");
     }
     removed.add(publicId);
     saveManifest();
   }
 
-  async function destroyFixture(publicId: string, injectFailure = false) {
+  async function destroyFixture(publicId: string) {
     const credentials = credentialsForWrite();
-    const fixture = assertDisposableOwnership(
-      publicId,
-      runId,
-      owned,
-      await lookup(credentials, publicId),
-    );
-    // A fresh lookup can verify an upload whose first verification failed.
+    const fixture = assertDisposableOwnership(publicId, runId, owned, await lookup(credentials, publicId));
     created.add(publicId);
     saveManifest();
-    if (injectFailure) {
-      injectedFailure = true;
-      return new Response(null, { status: 503 });
-    }
-
-    // Address the immutable asset so a replacement at the public ID cannot be deleted.
-    const params = {
-      asset_id: fixture.assetId,
-      timestamp: Math.floor(Date.now() / 1000),
-    };
-    destroyRequests++;
-    const response = await providerRequest(credentials, "/image/destroy", {
-      method: "POST",
-      body: new URLSearchParams({
-        asset_id: params.asset_id,
-        timestamp: String(params.timestamp),
-        api_key: credentials.key,
-        signature: cloudinarySignature(params, credentials.secret),
-      }),
+    // Use the SAME production implementation for final recovery. No alternate endpoint.
+    await destroyVerifiedCloudinaryAsset({ cloudName: credentials.cloud, apiKey: credentials.key, apiSecret: credentials.secret }, {
+      tenantId: fixture.tenantId, publicId, resourceType: "image", cloudinaryAssetId: fixture.assetId,
+    }, async (input, init) => {
+      const response = await originalFetch(input, init);
+      if (init?.method === "POST") {
+        destroyRequests++;
+        if (response.ok && (await cloudinaryJson(response.clone())).result === "ok") deletionAccepted.add(publicId);
+      }
+      return response;
     });
-    if (!response.ok || (await cloudinaryJson(response)).result !== "ok") {
-      throw new Error(
-        `Cloudinary destroy was not confirmed (HTTP ${response.status})`,
-      );
-    }
-    deletionAccepted.add(publicId);
     await confirmRemoval(credentials, publicId);
-    return Response.json({ result: "ok" });
   }
 
   async function due() {
@@ -418,55 +399,37 @@ suite("real Cloudinary with disposable images and real PostgreSQL", () => {
 
     env.EXTERNAL_INTEGRATIONS_ENABLED = true;
     globalThis.fetch = async (input, init) => {
-      const address =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      if (
-        address !==
-          `https://api.cloudinary.com/v1_1/${credentials.cloud}/image/destroy` ||
-        init?.method !== "POST" ||
-        !(init.body instanceof URLSearchParams)
-      ) {
-        throw new Error(
-          "Live fixture guard rejected an unexpected provider request",
-        );
+      const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const root = `https://api.cloudinary.com/v1_1/${credentials.cloud}`;
+      // Permit only exact reads of previously authenticated disposable identities.
+      if (init?.method === "GET") {
+        const allowed = [...owned.values()].some(x => address === `${root}/resources/${encodeURIComponent(x.assetId)}` || address === `${root}/resources/image/upload/${encodeURIComponent(x.publicId)}`);
+        if (!allowed || new Headers(init.headers).get("authorization") !== "Basic " + Buffer.from(`${credentials.key}:${credentials.secret}`).toString("base64")) {
+          throw new Error("Live fixture guard rejected an unexpected read");
+        }
+        return originalFetch(input, init);
       }
-      const publicIds = init.body.getAll("public_id");
-      const [publicId] = publicIds;
+      if (address !== `${root}/asset/destroy` || init?.method !== "POST" || !(init.body instanceof URLSearchParams)) {
+        throw new Error("Live fixture guard rejected an unexpected provider request");
+      }
+      const ids = init.body.getAll("asset_id"), [assetId] = ids;
+      const fixture = [...owned.values()].find(x => x.assetId === assetId);
       const timestamp = init.body.get("timestamp");
-      if (
-        !publicId ||
-        publicIds.length !== 1 ||
-        !owned.has(publicId) ||
-        deletionAccepted.has(publicId)
-      ) {
-        throw new Error(
-          "Refusing deletion outside a pending disposable upload receipt",
-        );
+      if (!fixture || ids.length !== 1 || deletionAccepted.has(fixture.publicId) || init.body.size !== 4 ||
+          init.body.get("api_key") !== credentials.key || !timestamp || !/^\d+$/u.test(timestamp) ||
+          init.body.get("signature") !== cloudinarySignature({ asset_id: fixture.assetId, timestamp }, credentials.secret)) {
+        throw new Error("Live fixture guard rejected an invalid immutable worker request");
       }
-      if (
-        init.body.size !== 4 ||
-        init.body.get("api_key") !== credentials.key ||
-        !timestamp ||
-        !/^\d+$/u.test(timestamp) ||
-        init.body.get("signature") !==
-          cloudinarySignature(
-            { public_id: publicId, timestamp },
-            credentials.secret,
-          )
-      ) {
-        throw new Error(
-          "Live fixture guard rejected an invalid worker signature",
-        );
+      assertDisposableOwnership(fixture.publicId, runId, owned, await lookup(credentials, fixture.publicId));
+      if (fixture.publicId === disposablePublicId(tenantA, runId, "shared") && !injectedFailure) {
+        injectedFailure = true;
+        return Response.json({ error: { message: "Simulated unavailable" } }, { status: 503 });
       }
-      return destroyFixture(
-        publicId,
-        publicId === disposablePublicId(tenantA, runId, "shared") &&
-          !injectedFailure,
-      );
+      // Forward the actual worker request unchanged. No public_id -> asset_id translation.
+      destroyRequests++;
+      const response = await originalFetch(input, init);
+      if (response.ok && (await cloudinaryJson(response.clone())).result === "ok") deletionAccepted.add(fixture.publicId);
+      return response;
     };
   }, 120000);
 
@@ -482,8 +445,10 @@ suite("real Cloudinary with disposable images and real PostgreSQL", () => {
           if (deletionAccepted.has(publicId))
             await confirmRemoval(credentials, publicId);
           else await destroyFixture(publicId);
-        } catch {
-          // Keep the attempted ID in the manifest for review when evidence is inconclusive.
+        } catch (error) {
+          // Keep evidence pending and log only fixed diagnostics, never raw IDs or secrets.
+          const diagnostic = error instanceof CloudinaryProviderError ? `${error.stage}:${error.category}:${error.http ?? "none"}` : "identity_or_confirmation";
+          console.error("Disposable cleanup deferred: " + diagnostic);
         }
       }
       await prisma.$transaction(async (tx) => {
@@ -572,6 +537,7 @@ suite("real Cloudinary with disposable images and real PostgreSQL", () => {
     await due();
     await runMediaCleanupOnce();
     expect(await lookup(credentialsForWrite(), uploadedA.publicId)).toBeNull();
+    await confirmRemoval(credentialsForWrite(), uploadedA.publicId);
     expect(
       (
         await prisma.mediaCleanupTask.findUniqueOrThrow({
@@ -590,6 +556,7 @@ suite("real Cloudinary with disposable images and real PostgreSQL", () => {
     await due();
     await runMediaCleanupOnce();
     expect(await lookup(credentialsForWrite(), uploadedB.publicId)).toBeNull();
+    await confirmRemoval(credentialsForWrite(), uploadedB.publicId);
     const isolatedTask = await prisma.mediaCleanupTask.findFirstOrThrow({
       where: { tenantId: tenantB, mediaAssetId: assetB.id },
     });

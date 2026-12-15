@@ -15,6 +15,7 @@ suite("cleanup with real PostgreSQL and simulated Cloudinary", () => {
   const knowledge = new KnowledgeService();
   const previous = { ...env };
   const provider = vi.fn<typeof fetch>();
+  const posts = () => provider.mock.calls.filter(([, init]) => init?.method === "POST");
   beforeAll(async () => {
     if (!/(test|homolog|hml)/iu.test(new URL(env.DATABASE_URL).pathname)) throw new Error("Use a dedicated test database");
     await prisma.tenant.create({ data: { id: tenantId, name: "Cleanup test", slug: `cleanup-${tenantId}` } });
@@ -36,9 +37,14 @@ suite("cleanup with real PostgreSQL and simulated Cloudinary", () => {
     await prisma.$disconnect();
   });
   async function fixture() {
-    const asset = await prisma.mediaAsset.create({ data: { tenantId, createdByUserId: userId, publicId: `atendeia/${tenantId}/${randomUUID()}`, secureUrl: "https://res.cloudinary.com/test/image/upload/test.png", resourceType: "image" } });
+    const asset = await prisma.mediaAsset.create({ data: { tenantId, createdByUserId: userId, publicId: `atendeia/${tenantId}/${randomUUID()}`, cloudinaryAssetId: randomUUID(), secureUrl: "https://res.cloudinary.com/test/image/upload/test.png", resourceType: "image" } });
     const product = await prisma.product.create({ data: { tenantId, name: "Test", description: "Test", imageAssetId: asset.id } });
-    provider.mockResolvedValue(new Response(JSON.stringify({ result: "ok" })));
+    let present = true;
+    provider.mockImplementation((_input, init) => {
+      if (init?.method === "POST") { present = false; return Promise.resolve(Response.json({ result: "ok" })); }
+      if (!present) return Promise.resolve(new Response(JSON.stringify({ error: { message: "Resource not found" } }), { status: 404 }));
+      return Promise.resolve(Response.json({ asset_id: asset.cloudinaryAssetId, public_id: asset.publicId, resource_type: asset.resourceType, type: "upload" }));
+    });
     return { asset, product };
   }
   it("preserves shared images, queues unlink atomically, and blocks replay after cleanup", async () => {
@@ -51,7 +57,7 @@ suite("cleanup with real PostgreSQL and simulated Cloudinary", () => {
     await knowledge.remove(context, "product", shared.id);
     await prisma.mediaCleanupTask.updateMany({ where: { tenantId }, data: { nextAttemptAt: new Date(0) } });
     await runMediaCleanupOnce();
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
     expect(await prisma.mediaAsset.findUnique({ where: { id: asset.id } })).toBeNull();
     await expect(new MediaService().register(context, { publicId: asset.publicId, secureUrl: asset.secureUrl, version: 1, resourceType: "image", signature: cloudinarySignature({ public_id: asset.publicId, version: 1 }, "test") })).rejects.toMatchObject({ code: "MEDIA_RETIRED" });
   });
@@ -77,7 +83,7 @@ suite("cleanup with real PostgreSQL and simulated Cloudinary", () => {
     await prisma.mediaCleanupTask.update({ where: { id: task.id }, data: { nextAttemptAt: new Date(0), leasedUntil: new Date(0) } });
     provider.mockClear();
     await Promise.all([runMediaCleanupOnce(), runMediaCleanupOnce()]);
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
     expect((await prisma.mediaCleanupTask.findUniqueOrThrow({ where: { id: task.id } })).completedAt).not.toBeNull();
   });
   it("rejects cross-tenant image links and deletion without provider access", async () => {

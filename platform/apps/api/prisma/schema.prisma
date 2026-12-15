@@ -642,6 +642,7 @@ model MediaAsset {
   tenantId        String   @db.Uuid
   createdByUserId String   @db.Uuid
   publicId        String   @db.VarChar(240)
+  cloudinaryAssetId String? @unique @db.VarChar(128)
   secureUrl       String   @db.Text
   resourceType    String   @db.VarChar(40)
   format          String?  @db.VarChar(30)
@@ -664,6 +665,7 @@ model MediaCleanupTask {
   tenantId      String   @db.Uuid
   mediaAssetId  String   @db.Uuid
   publicId      String   @db.VarChar(240)
+  cloudinaryAssetId String? @unique @db.VarChar(128)
   resourceType  String   @db.VarChar(40)
   attempts      Int      @default(0)
   nextAttemptAt DateTime @default(now())

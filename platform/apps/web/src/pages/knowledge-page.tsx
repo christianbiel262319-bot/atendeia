@@ -285,12 +285,13 @@ function ProductImageField({ current, selectedId, onSelected }: { current: Media
 async function uploadProductImage(file: File): Promise<MediaAsset> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("Use uma imagem JPG, PNG ou WebP");
   if (file.size > 10 * 1024 * 1024) throw new Error("A imagem deve ter no máximo 10 MB");
-  const signature = (await apiRequest<{ data: { cloudName: string; apiKey: string; timestamp: number; folder: string; signature: string } }>("/v1/media/upload-signature", { authenticated: true })).data;
+  const signature = (await apiRequest<{ data: { cloudName: string; apiKey: string; timestamp: number; folder: string; overwrite: "false"; signature: string } }>("/v1/media/upload-signature", { authenticated: true })).data;
   const body = new FormData();
   body.set("file", file);
   body.set("api_key", signature.apiKey);
   body.set("timestamp", String(signature.timestamp));
   body.set("folder", signature.folder);
+  body.set("overwrite", signature.overwrite);
   body.set("signature", signature.signature);
   const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(signature.cloudName)}/image/upload`, { method: "POST", body });
   const uploaded = await response.json() as { public_id?: string; secure_url?: string; resource_type?: string; format?: string; bytes?: number; width?: number; height?: number; version?: number; signature?: string; error?: { message?: string } };
