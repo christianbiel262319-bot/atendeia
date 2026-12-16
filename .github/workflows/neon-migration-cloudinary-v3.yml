@@ -25,30 +25,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Conferir autorizacao e escopo sem secrets
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          set -eu
+          set -euo pipefail
+          export LC_ALL=C
           base=cf4ec9f627dca00348aebb820a39e06628a9f351
+          preparation=a781f2db353dc06b503781054b14ca361b39122c
           marker=.github/cloudinary-approval/run-neon-migration-v3-20261215.txt
           workflow=.github/workflows/neon-migration-cloudinary-v3.yml
           guard=platform/apps/api/scripts/test-support/migration-v3-guard.mjs
+          tests=platform/apps/api/scripts/test-support/migration-v3-guard.test.mjs
           migration=platform/apps/api/prisma/migrations/20261214170000_cloudinary_immutable_identity/migration.sql
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$BEFORE"
-          test "$(git rev-parse HEAD^^)" = "$base"
+          test "$(git rev-parse HEAD^^)" = "$preparation"
+          test "$(git rev-parse HEAD^^^)" = "$base"
+          test "$(git log -1 --format=%B HEAD^)" = 'fix: limit V3 integrity checks to media and schema metadata [skip ci] [skip render]'
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
-          expected=$(printf 'A\t%s\nA\t%s\nM\t%s\n' "$workflow" "$guard" "$migration" | LC_ALL=C sort)
-          test "$(git diff --name-status "$base" HEAD^ | LC_ALL=C sort)" = "$expected"
-          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          test "$(git rev-list --parents -n 1 HEAD^^ | awk '{print NF}')" = 2
+          expected=$(printf 'A\t%s\nA\t%s\nM\t%s\n' "$workflow" "$guard" "$migration" | sort)
+          test "$(git diff --no-renames --name-status "$base" "$preparation" | sort)" = "$expected"
+          expected=$(printf 'M\t%s\nM\t%s\nA\t%s\n' "$workflow" "$guard" "$tests" | sort)
+          test "$(git diff --no-renames --name-status "$preparation" HEAD^ | sort)" = "$expected"
+          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          for path in "$marker" "$workflow" "$guard" "$tests" "$migration"; do
+            test "$(git ls-tree HEAD -- "$path" | cut -d' ' -f1)" = 100644
+          done
           test "$(cat "$marker")" = AUTORIZO-MIGRACAO-NEON-CLOUDINARY-V3-20261215
-          printf '%s  %s\n' 'e83f67e87178ba0482d9ddf25f3cf945fc14b2fbdea68416103c370307cf622b' "$guard" | sha256sum -c -
+          printf '%s  %s\n' '69deb81ebbe117a6385810dce5e654d444f4f5f3c8e3ed86530a4963595ef6ac' "$guard" | sha256sum -c -
+          printf '%s  %s\n' '37377fc24b3b56d518e7b929b154bc240560bfe371b92e9656afd7e95b4b8c29' "$tests" | sha256sum -c -
           printf '%s  %s\n' '09f0a1530c8fb36d0e6feefe11a86ad74de82fe3c885b4c2032b5516004cd240' "$migration" | sha256sum -c -
-          echo 'Autorizacao exclusiva e tres arquivos preparados conferidos.'
+          echo 'Preparacao, correcao e autorizacao exclusiva conferidas.'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Testar escopo das consultas sem credenciais de banco
+        env:
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+          NODE_ENV: test
+        run: node --test platform/apps/api/scripts/test-support/migration-v3-guard.test.mjs
   migracao:
     needs: autorizacao
     permissions:
@@ -64,6 +85,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24'
+          package-manager-cache: false
       - name: Instalar dependencias sem credenciais reais
         working-directory: platform
         env:
@@ -91,5 +113,5 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf '%s  %s\n' 'e83f67e87178ba0482d9ddf25f3cf945fc14b2fbdea68416103c370307cf622b' scripts/test-support/migration-v3-guard.mjs | sha256sum -c -
+          printf '%s  %s\n' '69deb81ebbe117a6385810dce5e654d444f4f5f3c8e3ed86530a4963595ef6ac' scripts/test-support/migration-v3-guard.mjs | sha256sum -c -
           node scripts/test-support/migration-v3-guard.mjs --execute-authorized
