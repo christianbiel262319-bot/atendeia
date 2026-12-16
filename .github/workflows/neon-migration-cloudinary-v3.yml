@@ -1,0 +1,95 @@
+name: AtendeIA - Migracao Neon Cloudinary V3 protegida
+on:
+  push:
+    branches: [test/cloudinary-real-20261031]
+    paths: ['.github/cloudinary-approval/run-neon-migration-v3-20261215.txt']
+permissions: {}
+concurrency:
+  group: atendeia-cloudinary-isolated-tests
+  cancel-in-progress: false
+jobs:
+  autorizacao:
+    if: >-
+      github.repository == 'christianbiel262319-bot/atendeia' &&
+      github.ref == 'refs/heads/test/cloudinary-real-20261031' &&
+      github.actor == 'christianbiel262319-bot' &&
+      github.triggering_actor == 'christianbiel262319-bot' &&
+      github.run_attempt == '1' && github.event.forced == false &&
+      github.event.deleted == false &&
+      github.event.head_commit.message == 'AUTORIZO-MIGRACAO-NEON-CLOUDINARY-V3-20261215'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Conferir autorizacao e escopo sem secrets
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          base=cf4ec9f627dca00348aebb820a39e06628a9f351
+          marker=.github/cloudinary-approval/run-neon-migration-v3-20261215.txt
+          workflow=.github/workflows/neon-migration-cloudinary-v3.yml
+          guard=platform/apps/api/scripts/test-support/migration-v3-guard.mjs
+          migration=platform/apps/api/prisma/migrations/20261214170000_cloudinary_immutable_identity/migration.sql
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$BEFORE"
+          test "$(git rev-parse HEAD^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          expected=$(printf 'A\t%s\nA\t%s\nM\t%s\n' "$workflow" "$guard" "$migration" | LC_ALL=C sort)
+          test "$(git diff --name-status "$base" HEAD^ | LC_ALL=C sort)" = "$expected"
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          test "$(cat "$marker")" = AUTORIZO-MIGRACAO-NEON-CLOUDINARY-V3-20261215
+          printf '%s  %s\n' 'e83f67e87178ba0482d9ddf25f3cf945fc14b2fbdea68416103c370307cf622b' "$guard" | sha256sum -c -
+          printf '%s  %s\n' '09f0a1530c8fb36d0e6feefe11a86ad74de82fe3c885b4c2032b5516004cd240' "$migration" | sha256sum -c -
+          echo 'Autorizacao exclusiva e tres arquivos preparados conferidos.'
+  migracao:
+    needs: autorizacao
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: atendeia-cloudinary-homologacao
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Instalar dependencias sem credenciais reais
+        working-directory: platform
+        env:
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+        run: npm ci --include=dev --no-audit --no-fund
+      - name: Validar Prisma sem banco remoto
+        working-directory: platform/apps/api
+        env:
+          DATABASE_URL: 'postgresql://test:test@127.0.0.1:5432/atendeia_test'
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+          CHECKPOINT_DISABLE: '1'
+        run: |
+          set -eu
+          npm exec --offline -- prisma validate
+          node --check scripts/test-support/migration-v3-guard.mjs
+      - name: Auditoria preventiva, migracao unica e auditoria posterior
+        working-directory: platform/apps/api
+        env:
+          ATENDEIA_ACCEPTANCE_DATABASE_URL: ${{ secrets.ATENDEIA_ACCEPTANCE_DATABASE_URL }}
+          ATENDEIA_MIGRATION_APPROVAL: AUTORIZO-MIGRACAO-NEON-CLOUDINARY-V3-20261215
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+          ATENDEIA_RUN_CLOUDINARY_LIVE: 'false'
+          ATENDEIA_RUN_MEDIA_POSTGRES_TESTS: 'false'
+          CHECKPOINT_DISABLE: '1'
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' 'e83f67e87178ba0482d9ddf25f3cf945fc14b2fbdea68416103c370307cf622b' scripts/test-support/migration-v3-guard.mjs | sha256sum -c -
+          node scripts/test-support/migration-v3-guard.mjs --execute-authorized
