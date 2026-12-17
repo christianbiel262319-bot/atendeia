@@ -1,0 +1,156 @@
+name: AtendeIA - Diagnostico Neon V3 somente leitura
+on:
+  push:
+    branches: [test/cloudinary-real-20261031]
+    paths: ['.github/cloudinary-approval/diagnose-neon-v3-readonly-20261217.txt']
+permissions: {}
+concurrency:
+  group: atendeia-cloudinary-isolated-tests
+  cancel-in-progress: false
+
+jobs:
+  escopo:
+    if: >-
+      github.repository == 'christianbiel262319-bot/atendeia' &&
+      github.ref == 'refs/heads/test/cloudinary-real-20261031' &&
+      github.actor == 'christianbiel262319-bot' &&
+      github.triggering_actor == 'christianbiel262319-bot' &&
+      github.run_attempt == '1' &&
+      github.event.forced == false && github.event.deleted == false &&
+      github.event.created == false &&
+      github.event.head_commit.message == 'DIAGNOSTICO-NEON-V3-SOMENTE-LEITURA-20261217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Validar a preparacao e o marcador exclusivo sem credenciais do banco
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          base=d923e5693da67fbf0f2b2f4caf0ddfa84ce652d1
+          marker=.github/cloudinary-approval/diagnose-neon-v3-readonly-20261217.txt
+          workflow=.github/workflows/neon-v3-readonly.yml
+          dir=platform/apps/api/scripts/test-support
+          diag="$dir/neon-v3-readonly.mjs"
+          tests="$dir/neon-v3-readonly.test.mjs"
+          approval=DIAGNOSTICO-NEON-V3-SOMENTE-LEITURA-20261217
+          test "$GITHUB_REPOSITORY" = christianbiel262319-bot/atendeia
+          test "$GITHUB_REF" = refs/heads/test/cloudinary-real-20261031
+          test "$GITHUB_ACTOR" = christianbiel262319-bot
+          test "$GITHUB_TRIGGERING_ACTOR" = christianbiel262319-bot
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_EVENT_NAME" = push
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BEFORE"
+          test "$(git show -s --format=%P HEAD^)" = "$base"
+          test "$(git log -1 --format=%B HEAD^)" = 'chore: prepare read-only Neon V3 diagnostic [skip ci] [skip render]'
+          test "$(git log -1 --format=%B HEAD)" = "$approval"
+          expected=$(printf 'A\t%s\n' "$workflow" "$diag" "$tests" | sort)
+          test "$(git diff --no-renames --name-status "$base" HEAD^ | sort)" = "$expected"
+          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = "$(printf 'A\t%s' "$marker")"
+          for path in "$marker" "$workflow" "$diag" "$tests"; do
+            test "$(git ls-tree HEAD -- "$path" | cut -d' ' -f1)" = 100644
+          done
+          printf '%s\n' "$approval" | cmp -s - "$marker"
+          test "$(git rev-parse HEAD:platform/package-lock.json)" = 067e81f8df49cb9f4dd7cc7c06e66e52ceb2d05b
+          printf '%s  %s\n' '0e28a68dd2b5eb1de265c6c5598f0b052e44fe44ed21036d9b7b8538848dd78c' "$diag" | sha256sum -c -
+          printf '%s  %s\n' '4dd69956dd3ed6c155fb87b64c1b4ab9fb547fee733e65109aa74c8b7b43a366' "$tests" | sha256sum -c -
+          printf '%s  %s\n' '69deb81ebbe117a6385810dce5e654d444f4f5f3c8e3ed86530a4963595ef6ac' "$dir/migration-v3-guard.mjs" | sha256sum -c -
+          printf '%s  %s\n' '37377fc24b3b56d518e7b929b154bc240560bfe371b92e9656afd7e95b4b8c29' "$dir/migration-v3-guard.test.mjs" | sha256sum -c -
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Testes locais sem banco e sem instalacao
+        working-directory: platform/apps/api/scripts/test-support
+        run: node --test migration-v3-guard.test.mjs neon-v3-readonly.test.mjs
+
+  diagnostico:
+    needs: escopo
+    if: >-
+      needs.escopo.result == 'success' && github.run_attempt == '1' &&
+      github.actor == 'christianbiel262319-bot' &&
+      github.triggering_actor == 'christianbiel262319-bot' &&
+      github.ref == 'refs/heads/test/cloudinary-real-20261031'
+    environment: atendeia-cloudinary-homologacao
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Instalar conforme lockfile sem scripts e sem acesso ao banco
+        working-directory: platform
+        run: npm ci --ignore-scripts --include=dev --no-audit --no-fund
+      - name: Recusar execucao obsoleta e verificar arquivos
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/test/cloudinary-real-20261031" --jq '.object.sha')" = "$GITHUB_SHA"
+          git diff --exit-code --quiet HEAD --
+          cd platform/apps/api/scripts/test-support
+          printf '%s  %s\n' '0e28a68dd2b5eb1de265c6c5598f0b052e44fe44ed21036d9b7b8538848dd78c' neon-v3-readonly.mjs | sha256sum -c -
+          printf '%s  %s\n' '69deb81ebbe117a6385810dce5e654d444f4f5f3c8e3ed86530a4963595ef6ac' migration-v3-guard.mjs | sha256sum -c -
+      - name: Consultar Neon isolado em transacao somente leitura
+        working-directory: platform/apps/api
+        shell: bash
+        timeout-minutes: 3
+        env:
+          ATENDEIA_ACCEPTANCE_DATABASE_URL: ${{ secrets.ATENDEIA_ACCEPTANCE_DATABASE_URL }}
+          ATENDEIA_DIAGNOSTIC: DIAGNOSTICO-NEON-V3-SOMENTE-LEITURA-20261217
+          EXTERNAL_INTEGRATIONS_ENABLED: 'false'
+          ATENDEIA_RUN_CLOUDINARY_LIVE: 'false'
+          ATENDEIA_RUN_MEDIA_POSTGRES_TESTS: 'false'
+        run: |
+          set -euo pipefail
+          set +x
+          unset NODE_OPTIONS NODE_DEBUG NODE_DEBUG_NATIVE
+          python3 -I - <<'PY'
+          import json, subprocess, sys
+          def stop():
+              print('DIAGNOSTIC_OUTPUT_BLOCKED')
+              sys.exit(1)
+          allowed = {
+              'status': 'BLOCKED READ_ONLY_OK',
+              'stage': 'AUTHORIZATION TARGET FILES DRIVER_LOAD CLIENT_INIT CONNECT BEGIN_RO STATEMENT_TIMEOUT LOCK_TIMEOUT TIMEZONE SEARCH_PATH IDENTITY TABLES SESSIONS HISTORY COLUMNS INDEXES CONSTRAINTS MEDIA ROLLBACK CLOSE DONE',
+              'reason': 'OK INVOCATION MISSING_URL URL_FORMAT URL_TARGET URL_OPTIONS URL_TLS_REQUIRED MIGRATION_DIRECTORY_SET MIGRATION_FILE_CHECKSUM DRIVER_EXPORT SQL_SCOPE WRONG_DATABASE NOT_READ_ONLY TABLE_SET OTHER_SESSIONS SESSION_RESULT HISTORY_SET HISTORY_CHECKSUM_OR_STATUS SCHEMA_COVERAGE UNEXPECTED_V3_SCHEMA MEDIA_SCOPE MEDIA_DIGEST MEDIA_BASELINE_CHANGED TARGET_OR_CONCURRENCY ASSET_COUNT QUEUE_NOT_EMPTY PRODUCT_LINKS BAD_RESULT UNEXPECTED_CLIENT_EVENT MODULE_MISSING DNS NETWORK DISCONNECTED TIMEOUT TLS AUTH DB_UNKNOWN CAPACITY PRIVILEGE QUERY_CANCELLED LOCK SQL_SHAPE READ_ONLY_VIOLATION UNCLASSIFIED',
+              'cleanup': 'OK ROLLBACK_FAILED CLOSE_FAILED BOTH_FAILED'
+          }
+          try:
+              proc = subprocess.run(['node','scripts/test-support/neon-v3-readonly.mjs','--read-only'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=145)
+              result = json.loads(proc.stdout)
+              if set(result) != set(allowed) | {'mutationAttempted','automaticRetry'}:
+                  stop()
+              if result['mutationAttempted'] is not False or result['automaticRetry'] is not False:
+                  stop()
+              if any(result[k] not in labels.split() for k,labels in allowed.items()):
+                  stop()
+              ok = (result['status'],result['stage'],result['reason'],result['cleanup']) == ('READ_ONLY_OK','DONE','OK','OK')
+              if (ok and proc.returncode != 0) or (not ok and (result['status'] != 'BLOCKED' or proc.returncode != 1)):
+                  stop()
+          except Exception:
+              stop()
+          print(json.dumps(result, separators=(',',':')))
+          sys.exit(0 if ok else 1)
+          PY
