@@ -26,8 +26,8 @@ export class ConversationController {
 
   async send(request: Request, response: Response): Promise<void> {
     const id = conversationIdSchema.parse(request.params.id);
-    const { body } = humanMessageSchema.parse(request.body);
-    response.status(201).json({ data: await service.sendHumanMessage(request.tenant!, id, body) });
+    const { body, requestId } = humanMessageSchema.parse(request.body);
+    response.status(201).json({ data: await service.sendHumanMessage(request.tenant!, id, body, requestId) });
   }
 
   async resolve(request: Request, response: Response): Promise<void> {

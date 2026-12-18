@@ -59,10 +59,10 @@ export class TenantService {
   async onboardingStatus(context: TenantContext) {
     const [connection, productCount, serviceCount, faqCount, businessHourCount, exceptionCount, companyProfile, ai, memberCount] =
       await prisma.$transaction([
-        prisma.whatsAppConnection.findFirst({
+        prisma.whatsAppConnection.findMany({
           where: { tenantId: context.tenantId },
-          select: { status: true },
-          orderBy: { createdAt: "desc" },
+          select: { status: true, accessTokenSecretId: true },
+          take: 2,
         }),
         prisma.product.count({ where: { tenantId: context.tenantId, status: "ACTIVE" } }),
         prisma.service.count({ where: { tenantId: context.tenantId, status: "ACTIVE" } }),
@@ -80,7 +80,7 @@ export class TenantService {
         prisma.membership.count({ where: { tenantId: context.tenantId, active: true } }),
       ]);
     return calculateOnboardingStatus({
-      whatsapp: connection?.status === "CONNECTED",
+      whatsapp: connection.length === 1 && connection[0]?.status === "CONNECTED" && Boolean(connection[0].accessTokenSecretId),
       knowledge: productCount + serviceCount + faqCount + businessHourCount + exceptionCount > 0 || companyProfileHasKnowledge(companyProfile),
       ai: Boolean(ai),
       team: memberCount > 1,

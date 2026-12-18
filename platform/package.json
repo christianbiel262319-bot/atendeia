@@ -11,7 +11,7 @@
     "build": "npm run build --workspace @atendeia/api && npm run build --workspace @atendeia/web",
     "dev:web": "npm run dev --workspace @atendeia/web",
     "dev:api": "npm run dev --workspace @atendeia/api",
-    "test": "npm run test --workspace @atendeia/api && npm run test --workspace @atendeia/web",
+    "test": "npm run test --workspace @atendeia/api && npm run test:guards --workspace @atendeia/api && npm run test --workspace @atendeia/web",
     "test:postgresql": "npm run test:postgresql --workspace @atendeia/api",
     "lint": "npm run lint --workspace @atendeia/api && npm run lint --workspace @atendeia/web",
     "db:generate": "npm run db:generate --workspace @atendeia/api",

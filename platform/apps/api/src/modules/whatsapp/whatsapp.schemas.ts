@@ -1,21 +1,21 @@
 import { z } from "zod";
 
 export const connectWhatsAppSchema = z.object({
-  phoneNumberId: z.string().trim().min(5).max(80),
-  businessAccountId: z.string().trim().min(5).max(80),
+  phoneNumberId: z.string().trim().regex(/^\d{5,80}$/u),
+  businessAccountId: z.string().trim().regex(/^\d{5,80}$/u),
   accessToken: z.string().trim().min(20).max(2048),
 });
 
 const webhookValueSchema = z.object({
   metadata: z.object({ phone_number_id: z.string().min(1) }),
-  messages: z.array(z.object({ id: z.string().min(1) }).passthrough()).optional(),
+  messages: z.array(z.object({ id: z.string().min(1).max(120) }).passthrough()).optional(),
   statuses: z
     .array(
       z
         .object({
-          id: z.string().min(1),
-          status: z.string().min(1),
-          timestamp: z.string().optional(),
+          id: z.string().min(1).max(120),
+          status: z.string().min(1).max(16),
+          timestamp: z.string().regex(/^\d{1,14}$/u).optional(),
         })
         .passthrough(),
     )

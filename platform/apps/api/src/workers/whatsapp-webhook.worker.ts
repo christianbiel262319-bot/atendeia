@@ -3,249 +3,202 @@ import { Redis } from "ioredis";
 import { z } from "zod";
 import { logger } from "../config/logger.js";
 import { prisma } from "../infra/database/prisma.js";
+import type { Prisma } from "../generated/prisma/client.js";
 import { publishTenantEvent } from "../infra/realtime/pubsub.js";
 import { requireRedisUrl } from "../infra/redis/redis.js";
 import { AiService } from "../modules/ai/ai.service.js";
 import { shouldRunAiForConversation } from "../modules/conversations/conversation-policy.js";
 import { WhatsAppOutboundService } from "../modules/whatsapp/outbound.service.js";
+import { assertWhatsAppEnabled, outboundIntentId, requireSingleConnection, withWhatsAppTenantLock } from "../modules/whatsapp/whatsapp-scope.js";
+import { nextOutboundStatus } from "../modules/whatsapp/delivery-status.js";
 
 const jobSchema = z.object({ tenantId: z.uuid(), webhookEventId: z.uuid() });
-const webhookValueSchema = z
-  .object({
-    metadata: z.object({ phone_number_id: z.string() }),
-    contacts: z
-      .array(z.object({ wa_id: z.string(), profile: z.object({ name: z.string().optional() }).optional() }).passthrough())
-      .optional(),
-    messages: z
-      .array(
-        z
-          .object({
-            id: z.string(),
-            from: z.string(),
-            type: z.string(),
-            text: z.object({ body: z.string() }).optional(),
-          })
-          .passthrough(),
-      )
-      .optional(),
-    statuses: z.array(z.object({ id: z.string(), status: z.string() }).passthrough()).optional(),
-  })
-  .passthrough();
+const webhookValueSchema = z.object({
+  _atendeiaBusinessAccountId: z.string().min(1),
+  metadata: z.object({ phone_number_id: z.string().min(1) }),
+  contacts: z.array(z.object({ wa_id: z.string(), profile: z.object({ name: z.string().optional() }).optional() }).passthrough()).optional(),
+  messages: z.array(z.object({
+    id: z.string().min(1), from: z.string().regex(/^\d{5,15}$/u), type: z.string(),
+    text: z.object({ body: z.string() }).optional(),
+  }).passthrough()).optional(),
+  statuses: z.array(z.object({
+    id: z.string().min(1), status: z.string(), timestamp: z.string().optional(),
+  }).passthrough()).optional(),
+}).passthrough();
+type Payload = z.infer<typeof webhookValueSchema>;
+type Claim = { tenantId: string; webhookEventId: string; attempt: number };
 
 const aiService = new AiService();
 const outboundService = new WhatsAppOutboundService();
 
 export function createWhatsAppWebhookWorker() {
+  assertWhatsAppEnabled();
   const redisUrl = requireRedisUrl();
   const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
   const realtimePublisher = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
-  const worker = new Worker(
-    "whatsapp-webhooks",
-    async (job) => processWebhookJob(job, realtimePublisher),
-    { connection, concurrency: 10 },
-  );
+  const worker = new Worker("whatsapp-webhooks", async (job) => processWebhookJob(job, realtimePublisher), { connection, concurrency: 10 });
   worker.on("completed", (job) => logger.debug({ jobId: job.id }, "Webhook job completed"));
-  worker.on("failed", (job, error) => logger.error({ jobId: job?.id, error }, "Webhook job failed"));
-  worker.on("error", (error) => logger.error({ error }, "Webhook worker error"));
+  // No raw provider error, payload, token or phone in routine worker logs.
+  worker.on("failed", (job) => logger.error({ jobId: job?.id }, "Webhook job failed"));
+  worker.on("error", () => logger.error("Webhook worker error"));
   return { worker, connection, realtimePublisher };
 }
 
-async function processWebhookJob(job: Job, realtimePublisher: Redis): Promise<void> {
+async function hasClaim(tx: Prisma.TransactionClient, claim: Claim) {
+  return Boolean(await tx.webhookEvent.findFirst({
+    where: { id: claim.webhookEventId, tenantId: claim.tenantId, status: "PROCESSING", attempts: claim.attempt },
+    select: { id: true },
+  }));
+}
+
+export async function processWebhookJob(job: Pick<Job, "data" | "id">, realtimePublisher: Redis): Promise<void> {
+  assertWhatsAppEnabled();
   const input = jobSchema.parse(job.data);
-  const event = await prisma.webhookEvent.findFirst({
-    where: { id: input.webhookEventId, tenantId: input.tenantId },
-  });
-  if (!event || event.status === "PROCESSED" || event.status === "IGNORED") return;
+  if (job.id !== input.webhookEventId) throw new Error("Webhook job identity mismatch");
 
-  const claimed = await prisma.webhookEvent.updateMany({
-    where: { id: event.id, tenantId: input.tenantId, status: { in: ["RECEIVED", "FAILED"] } },
-    data: { status: "PROCESSING", attempts: { increment: 1 } },
+  // BullMQ's job lock is not itself a database fencing token. A stalled job
+  // can be reclaimed; attempts fences all later effects from old workers.
+  const claimed = await withWhatsAppTenantLock(input.tenantId, async (tx) => {
+    const event = await tx.webhookEvent.findFirst({ where: { id: input.webhookEventId, tenantId: input.tenantId } });
+    if (!event || event.status === "PROCESSED" || event.status === "IGNORED") return null;
+    const updated = await tx.webhookEvent.update({
+      where: { id: event.id, tenantId: input.tenantId },
+      data: { status: "PROCESSING", attempts: { increment: 1 } },
+    });
+    return updated;
   });
-  if (claimed.count !== 1) return;
-
+  if (!claimed) return;
+  const claim = { ...input, attempt: claimed.attempts };
   try {
-    const payload = webhookValueSchema.parse(event.payload);
-    if (event.eventType === "message") {
-      await processInboundMessage(input.tenantId, event.externalEventId, payload, realtimePublisher);
-    } else if (event.eventType.startsWith("status.")) {
-      await processStatus(input.tenantId, event.externalEventId, payload);
+    // Old events without independently captured WABA identity fail closed.
+    const payload = webhookValueSchema.parse(claimed.payload);
+    if (claimed.eventType === "message") {
+      await processInboundMessage(claim, claimed.externalEventId, payload, realtimePublisher);
+    } else if (claimed.eventType.startsWith("status.")) {
+      await processStatus(claim, claimed.externalEventId, payload);
     }
     await prisma.webhookEvent.updateMany({
-      where: { id: event.id, tenantId: input.tenantId },
+      where: { id: claim.webhookEventId, tenantId: claim.tenantId, status: "PROCESSING", attempts: claim.attempt },
       data: { status: "PROCESSED", processedAt: new Date() },
     });
-  } catch (error) {
+  } catch {
     await prisma.webhookEvent.updateMany({
-      where: { id: event.id, tenantId: input.tenantId },
+      where: { id: claim.webhookEventId, tenantId: claim.tenantId, status: "PROCESSING", attempts: claim.attempt },
       data: { status: "FAILED" },
     });
-    throw error;
+    throw new Error("Webhook processing failed");
   }
 }
 
-async function processInboundMessage(
-  tenantId: string,
-  externalEventId: string,
-  payload: z.infer<typeof webhookValueSchema>,
-  realtimePublisher: Redis,
-): Promise<void> {
-  const messageId = externalEventId.replace(/^message:/u, "");
-  const message = payload.messages?.find((item) => item.id === messageId);
-  if (!message) return;
-
-  const contactProfile = payload.contacts?.find((contact) => contact.wa_id === message.from);
-  const receivedAt = new Date();
-  const contact = await prisma.contact.upsert({
-    where: { tenantId_whatsappUserId: { tenantId, whatsappUserId: message.from } },
-    create: {
-      tenantId,
-      whatsappUserId: message.from,
-      phoneE164: `+${message.from}`,
-      displayName: contactProfile?.profile?.name ?? null,
-      source: "WHATSAPP",
-      lastInteractionAt: receivedAt,
-    },
-    update: {
-      phoneE164: `+${message.from}`,
-      source: "WHATSAPP",
-      lastInteractionAt: receivedAt,
-      archivedAt: null,
-      ...(contactProfile?.profile?.name ? { displayName: contactProfile.profile.name } : {}),
-    },
-  });
-
-  let conversation = await prisma.conversation.findFirst({
-    where: {
-      tenantId,
-      contactId: contact.id,
-      status: { in: ["OPEN", "WAITING_HUMAN", "WITH_HUMAN"] },
-    },
-    orderBy: { updatedAt: "desc" },
-  });
-  conversation ??= await prisma.conversation.create({
-    data: { tenantId, contactId: contact.id },
-  });
-
+async function processInboundMessage(claim: Claim, externalEventId: string, payload: Payload, realtimePublisher: Redis) {
+  const { tenantId } = claim;
+  const message = payload.messages?.find(item => externalEventId === `message:${item.id}`);
+  if (!message) throw new Error("Webhook message identity mismatch");
   const body = message.type === "text" ? message.text?.body?.trim() : undefined;
-  await prisma.message.upsert({
-    where: { tenantId_externalMessageId: { tenantId, externalMessageId: message.id } },
-    create: {
-      tenantId,
-      conversationId: conversation.id,
-      externalMessageId: message.id,
-      direction: "INBOUND",
-      sender: "CUSTOMER",
-      status: "RECEIVED",
-      body: body || `[Mensagem ${message.type} recebida]`,
-    },
-    update: { status: "RECEIVED" },
-  });
 
-  if (!shouldRunAiForConversation(conversation)) {
-    await publishTenantEvent(realtimePublisher, tenantId, {
-      type: "conversation.updated",
-      conversationId: conversation.id,
+  const saved = await withWhatsAppTenantLock(tenantId, async (tx) => {
+    if (!await hasClaim(tx, claim)) return null;
+    await requireSingleConnection(tx, tenantId, payload.metadata.phone_number_id, payload._atendeiaBusinessAccountId);
+    const prior = await tx.message.findUnique({
+      where: { tenantId_externalMessageId: { tenantId, externalMessageId: message.id } },
+      select: { conversationId: true, direction: true, conversation: { select: { contact: { select: { whatsappUserId: true } } } } },
     });
+    if (prior) {
+      if (prior.direction !== "INBOUND" || prior.conversation.contact.whatsappUserId !== message.from) throw new Error("Webhook message identity mismatch");
+      return tx.conversation.findFirstOrThrow({ where: { id: prior.conversationId, tenantId } });
+    }
+    const contactProfile = payload.contacts?.find(contact => contact.wa_id === message.from);
+    const receivedAt = new Date();
+    const contact = await tx.contact.upsert({
+      where: { tenantId_whatsappUserId: { tenantId, whatsappUserId: message.from } },
+      create: { tenantId, whatsappUserId: message.from, phoneE164: `+${message.from}`,
+        displayName: contactProfile?.profile?.name ?? null, source: "WHATSAPP", lastInteractionAt: receivedAt },
+      update: { phoneE164: `+${message.from}`, source: "WHATSAPP", lastInteractionAt: receivedAt, archivedAt: null,
+        ...(contactProfile?.profile?.name ? { displayName: contactProfile.profile.name } : {}) },
+    });
+    let conversation = await tx.conversation.findFirst({
+      where: { tenantId, contactId: contact.id, status: { in: ["OPEN", "WAITING_HUMAN", "WITH_HUMAN"] } },
+      orderBy: { updatedAt: "desc" },
+    });
+    conversation ??= await tx.conversation.create({ data: { tenantId, contactId: contact.id } });
+    await tx.message.create({ data: {
+      tenantId, conversationId: conversation.id, externalMessageId: message.id,
+      direction: "INBOUND", sender: "CUSTOMER", status: "RECEIVED", body: body || `[Mensagem ${message.type} recebida]`,
+    } });
+    return conversation;
+  });
+  if (!saved) return;
+  const notify = () => publishTenantEvent(realtimePublisher, tenantId, { type: "conversation.updated", conversationId: saved.id });
+  if (!shouldRunAiForConversation(saved)) { await notify(); return; }
+
+  // Replayed inbound messages never trigger a second outbound reservation.
+  const existingIntent = await prisma.message.findFirst({
+    where: { id: outboundIntentId(tenantId, "AI", claim.webhookEventId), tenantId },
+    select: { conversationId: true, sender: true, status: true },
+  });
+  if (existingIntent) {
+    if (existingIntent.conversationId !== saved.id || existingIntent.sender !== "AI") throw new Error("Outbound identity mismatch");
+    if (existingIntent.status === "QUEUED" || existingIntent.status === "FAILED") {
+      await markWaitingForHuman(claim, saved.id, "WHATSAPP_DELIVERY_UNCERTAIN");
+    }
+    await notify();
     return;
   }
-
   if (!body) {
-    await markWaitingForHuman(tenantId, conversation.id, "UNSUPPORTED_MESSAGE_TYPE");
-    await publishTenantEvent(realtimePublisher, tenantId, {
-      type: "conversation.updated",
-      conversationId: conversation.id,
-    });
+    await markWaitingForHuman(claim, saved.id, "UNSUPPORTED_MESSAGE_TYPE");
+    await notify();
     return;
   }
 
   const history = await prisma.message.findMany({
-    where: { tenantId, conversationId: conversation.id },
-    select: { sender: true, body: true },
-    orderBy: { createdAt: "desc" },
-    take: 20,
+    where: { tenantId, conversationId: saved.id },
+    select: { sender: true, body: true }, orderBy: { createdAt: "desc" }, take: 20,
   });
   const answer = await aiService.answer({ tenantId, question: body, history: history.reverse() });
-  if (answer.needsHuman) {
-    await markWaitingForHuman(tenantId, conversation.id, answer.reason);
+  if (["AI_DISABLED", "AI_PROVIDER_NOT_CONFIGURED", "EXTERNAL_INTEGRATIONS_DISABLED"].includes(answer.reason)) {
+    await markWaitingForHuman(claim, saved.id, answer.reason);
+  } else {
+    const result = await outboundService.send({
+      tenantId, conversationId: saved.id, phoneNumberId: payload.metadata.phone_number_id,
+      businessAccountId: payload._atendeiaBusinessAccountId, to: message.from, body: answer.answer,
+      sender: "AI", webhookEventId: claim.webhookEventId, attempt: claim.attempt, ai: answer,
+    });
+    if (result?.status === "QUEUED" || result?.status === "FAILED") {
+      await markWaitingForHuman(claim, saved.id, "WHATSAPP_DELIVERY_UNCERTAIN");
+    }
   }
-
-  await sendAutomatedAnswer({
-    tenantId,
-    conversationId: conversation.id,
-    phoneNumberId: payload.metadata.phone_number_id,
-    to: message.from,
-    answer,
-  });
-  await publishTenantEvent(realtimePublisher, tenantId, {
-    type: "conversation.updated",
-    conversationId: conversation.id,
-  });
+  await notify();
 }
 
-async function markWaitingForHuman(
-  tenantId: string,
-  conversationId: string,
-  reason: string,
-): Promise<void> {
-  await prisma.$transaction([
-    prisma.conversation.updateMany({
-      where: { id: conversationId, tenantId },
+async function markWaitingForHuman(claim: Claim, conversationId: string, reason: string): Promise<void> {
+  await withWhatsAppTenantLock(claim.tenantId, async (tx) => {
+    if (!await hasClaim(tx, claim)) return;
+    const changed = await tx.conversation.updateMany({
+      where: { id: conversationId, tenantId: claim.tenantId, status: "OPEN", assignedMembershipId: null },
       data: { status: "WAITING_HUMAN", needsHumanReason: reason },
-    }),
-    prisma.auditLog.create({
-      data: {
-        tenantId,
-        action: "conversation.transferred_to_human",
-        resourceType: "conversation",
-        resourceId: conversationId,
-        metadata: { reason, source: "AI" },
-      },
-    }),
-  ]);
-}
-
-async function sendAutomatedAnswer(input: {
-  tenantId: string;
-  conversationId: string;
-  phoneNumberId: string;
-  to: string;
-  answer: { answer: string; canAnswer: boolean; confidence: number; needsHuman: boolean; reason: string };
-}): Promise<void> {
-  await outboundService.send({
-    tenantId: input.tenantId,
-    conversationId: input.conversationId,
-    phoneNumberId: input.phoneNumberId,
-    to: input.to,
-    body: input.answer.answer,
-    sender: "AI",
-    ai: {
-      confidence: input.answer.confidence,
-      canAnswer: input.answer.canAnswer,
-      needsHuman: input.answer.needsHuman,
-      reason: input.answer.reason,
-    },
+    });
+    if (changed.count === 1) await tx.auditLog.create({
+      data: { tenantId: claim.tenantId, action: "conversation.transferred_to_human", resourceType: "conversation",
+        resourceId: conversationId, metadata: { reason, source: "AI" } },
+    });
   });
 }
 
-async function processStatus(
-  tenantId: string,
-  externalEventId: string,
-  payload: z.infer<typeof webhookValueSchema>,
-): Promise<void> {
-  const parts = externalEventId.split(":");
-  const messageId = parts[1];
-  const statusValue = parts[2];
-  if (!messageId || !statusValue) return;
-  const statusMap = {
-    sent: "SENT",
-    delivered: "DELIVERED",
-    read: "READ",
-    failed: "FAILED",
-  } as const;
-  const mapped = statusMap[statusValue as keyof typeof statusMap];
-  if (!mapped || !payload.statuses?.some((status) => status.id === messageId)) return;
-  await prisma.message.updateMany({
-    where: { tenantId, externalMessageId: messageId },
-    data: { status: mapped },
+async function processStatus(claim: Claim, externalEventId: string, payload: Payload) {
+  const status = payload.statuses?.find(item => externalEventId === `status:${item.id}:${item.status}:${item.timestamp ?? "unknown"}`);
+  if (!status) throw new Error("Webhook status identity mismatch");
+  await withWhatsAppTenantLock(claim.tenantId, async (tx) => {
+    if (!await hasClaim(tx, claim)) return;
+    await requireSingleConnection(tx, claim.tenantId, payload.metadata.phone_number_id, payload._atendeiaBusinessAccountId);
+    const message = await tx.message.findUnique({
+      where: { tenantId_externalMessageId: { tenantId: claim.tenantId, externalMessageId: status.id } },
+      select: { id: true, status: true, direction: true },
+    });
+    if (!message || message.direction !== "OUTBOUND") return;
+    const next = nextOutboundStatus(message.status, status.status);
+    if (next !== message.status) await tx.message.updateMany({
+      where: { id: message.id, tenantId: claim.tenantId, direction: "OUTBOUND", status: message.status },
+      data: { status: next },
+    });
   });
 }

@@ -11,6 +11,7 @@
     "start": "node dist/src/server.js",
     "start:worker": "node dist/src/worker.js",
     "test": "vitest run",
+    "test:guards": "node --test scripts/test-support/*.test.mjs",
     "test:postgresql": "node scripts/run-postgresql-acceptance.mjs",
     "lint": "eslint src tests --max-warnings=0",
     "db:generate": "prisma generate",

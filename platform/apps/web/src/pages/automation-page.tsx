@@ -16,8 +16,8 @@ import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const whatsappSchema = z.object({
-  phoneNumberId: z.string().trim().min(5, "Informe o ID do telefone"),
-  businessAccountId: z.string().trim().min(5, "Informe o ID da conta comercial"),
+  phoneNumberId: z.string().trim().regex(/^\d{5,80}$/u, "Informe o ID numérico do telefone"),
+  businessAccountId: z.string().trim().regex(/^\d{5,80}$/u, "Informe o ID numérico da conta comercial"),
   accessToken: z.string().trim().min(20, "Informe um token válido"),
 });
 
@@ -146,8 +146,8 @@ export function AutomationPage() {
               <form className="grid gap-4 border-t border-app-line p-4" onSubmit={(event) => void whatsappForm.handleSubmit((values) => connect.mutate(values))(event)}>
                 {isDemoMode ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900"><strong>Formulário DEMO:</strong> você pode avaliar os campos. Nenhuma credencial será enviada ou armazenada.</div> : null}
                 <div><h3 className="text-sm font-semibold text-slate-800">Dados fornecidos pela Meta</h3><p className="mt-1 text-xs leading-5 text-slate-500">Use os dados do número oficial da empresa. Eles nunca são expostos no navegador após a conexão.</p></div>
-                <Field label="ID do número de telefone" hint="Também chamado de Phone Number ID no painel da Meta." error={whatsappForm.formState.errors.phoneNumberId?.message}><Input autoComplete="off" {...whatsappForm.register("phoneNumberId")} /></Field>
-                <Field label="ID da conta comercial" hint="Identifica a conta WhatsApp Business da empresa." error={whatsappForm.formState.errors.businessAccountId?.message}><Input autoComplete="off" {...whatsappForm.register("businessAccountId")} /></Field>
+                <Field label="ID do número de telefone" hint="Também chamado de Phone Number ID no painel da Meta." error={whatsappForm.formState.errors.phoneNumberId?.message}><Input inputMode="numeric" autoComplete="off" {...whatsappForm.register("phoneNumberId")} /></Field>
+                <Field label="ID da conta comercial" hint="Identifica a conta WhatsApp Business da empresa." error={whatsappForm.formState.errors.businessAccountId?.message}><Input inputMode="numeric" autoComplete="off" {...whatsappForm.register("businessAccountId")} /></Field>
                 <Field label="Token permanente da Meta" hint="O token é validado e armazenado criptografado pelo servidor." error={whatsappForm.formState.errors.accessToken?.message}><Input type="password" autoComplete="off" {...whatsappForm.register("accessToken")} /></Field>
                 {connect.error ? <ErrorNotice message={connect.error.message} /> : null}
                 <Button className="w-full sm:w-auto" type="submit" disabled={connect.isPending}><KeyRound size={16} />{connect.isPending ? "Validando…" : "Validar e conectar"}</Button>

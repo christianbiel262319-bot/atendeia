@@ -12,6 +12,7 @@ export const assignmentSchema = z.object({
 
 export const humanMessageSchema = z.object({
   body: z.string().trim().min(1).max(3000),
+  requestId: z.uuid(),
 });
 
 export const conversationIdSchema = z.uuid();

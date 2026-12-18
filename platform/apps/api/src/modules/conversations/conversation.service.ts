@@ -1,7 +1,9 @@
-import { AppError, forbidden } from "../../core/errors/app-error.js";
+import { AppError } from "../../core/errors/app-error.js";
 import type { TenantContext } from "../../core/tenant/tenant-context.js";
 import { prisma } from "../../infra/database/prisma.js";
 import { WhatsAppOutboundService } from "../whatsapp/outbound.service.js";
+
+import { withWhatsAppTenantLock } from "../whatsapp/whatsapp-scope.js";
 
 const outboundService = new WhatsAppOutboundService();
 
@@ -60,14 +62,14 @@ export class ConversationService {
   }
 
   async assign(context: TenantContext, conversationId: string, membershipId: string | null) {
-    if (membershipId) {
-      const membership = await prisma.membership.findFirst({
-        where: { id: membershipId, tenantId: context.tenantId, active: true },
-        select: { id: true },
-      });
-      if (!membership) throw new AppError(404, "MEMBER_NOT_FOUND", "Membro não encontrado");
-    }
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withWhatsAppTenantLock(context.tenantId, async (tx) => {
+      if (membershipId) {
+        const membership = await tx.membership.findFirst({
+          where: { id: membershipId, tenantId: context.tenantId, active: true },
+          select: { id: true },
+        });
+        if (!membership) throw new AppError(404, "MEMBER_NOT_FOUND", "Membro não encontrado");
+      }
       const updated = await tx.conversation.updateMany({
         where: { id: conversationId, tenantId: context.tenantId },
         data: {
@@ -95,68 +97,17 @@ export class ConversationService {
     return this.get(context, conversationId);
   }
 
-  async sendHumanMessage(context: TenantContext, conversationId: string, body: string) {
-    const conversation = await prisma.conversation.findFirst({
-      where: { id: conversationId, tenantId: context.tenantId },
-      select: {
-        id: true,
-        status: true,
-        assignedMembershipId: true,
-        contact: { select: { whatsappUserId: true } },
-      },
-    });
-    if (!conversation) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada");
-
-    const actorMembership = await prisma.membership.findUnique({
-      where: { tenantId_userId: { tenantId: context.tenantId, userId: context.userId } },
-      select: { id: true, role: true },
-    });
-    if (!actorMembership) throw forbidden();
-    if (
-      actorMembership.role === "AGENT" &&
-      conversation.assignedMembershipId &&
-      conversation.assignedMembershipId !== actorMembership.id
-    ) {
-      throw forbidden("A conversa está atribuída a outra pessoa");
-    }
-
-    const connection = await prisma.whatsAppConnection.findFirst({
-      where: { tenantId: context.tenantId, status: "CONNECTED" },
-      select: { phoneNumberId: true },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!connection) throw new AppError(409, "WHATSAPP_NOT_CONNECTED", "Conecte o WhatsApp antes de responder");
-
-    await prisma.conversation.updateMany({
-      where: { id: conversation.id, tenantId: context.tenantId },
-      data: {
-        status: "WITH_HUMAN",
-        assignedMembershipId: conversation.assignedMembershipId ?? actorMembership.id,
-      },
-    });
+  async sendHumanMessage(context: TenantContext, conversationId: string, body: string, requestId: string) {
     const message = await outboundService.send({
-      tenantId: context.tenantId,
-      conversationId: conversation.id,
-      phoneNumberId: connection.phoneNumberId,
-      to: conversation.contact.whatsappUserId,
-      body,
-      sender: "HUMAN",
+      tenantId: context.tenantId, userId: context.userId,
+      conversationId, body, sender: "HUMAN", requestId,
     });
-    await prisma.auditLog.create({
-      data: {
-        tenantId: context.tenantId,
-        actorUserId: context.userId,
-        action: "conversation.human_message_sent",
-        resourceType: "conversation",
-        resourceId: conversation.id,
-        metadata: { messageId: message.id },
-      },
-    });
+    if (!message) throw new AppError(409, "WHATSAPP_SEND_BLOCKED", "Envio bloqueado pela verificação de segurança");
     return message;
   }
 
   async resolve(context: TenantContext, conversationId: string): Promise<void> {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withWhatsAppTenantLock(context.tenantId, async (tx) => {
       const updated = await tx.conversation.updateMany({
         where: { id: conversationId, tenantId: context.tenantId },
         data: { status: "RESOLVED", resolvedAt: new Date(), needsHumanReason: null },

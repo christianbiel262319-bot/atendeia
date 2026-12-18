@@ -10,6 +10,26 @@ export class MetaWhatsAppClient {
     return this.request<{ id: string; display_phone_number?: string; verified_name?: string }>(url, accessToken);
   }
 
+  async assertPhoneInBusinessAccount(phoneNumberId: string, businessAccountId: string, accessToken: string): Promise<void> {
+    // Never follow the provider's paging URL (it can include a token).
+    // Rebuild the same trusted endpoint with the opaque cursor instead.
+    const seen = new Set<string>();
+    let after: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_API_VERSION}/${encodeURIComponent(businessAccountId)}/phone_numbers`);
+      url.searchParams.set("fields", "id");
+      url.searchParams.set("limit", "100");
+      if (after) url.searchParams.set("after", after);
+      const result = await this.request<{ data?: Array<{ id?: string }>; paging?: { next?: string; cursors?: { after?: string } } }>(url, accessToken);
+      if (Array.isArray(result.data) && result.data.some(item => item?.id === phoneNumberId)) return;
+      const cursor = result.paging?.cursors?.after;
+      if (!result.paging?.next || typeof cursor !== "string" || !cursor || seen.has(cursor)) break;
+      seen.add(cursor);
+      after = cursor;
+    }
+    throw new AppError(409, "META_NUMBER_WABA_MISMATCH", "Não foi possível confirmar o número na conta comercial informada");
+  }
+
   async sendText(input: { phoneNumberId: string; accessToken: string; to: string; body: string }) {
     const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_API_VERSION}/${encodeURIComponent(input.phoneNumberId)}/messages`);
     return this.request<{ messaging_product: "whatsapp"; messages: Array<{ id: string }> }>(
@@ -36,15 +56,16 @@ export class MetaWhatsAppClient {
         authorization: `Bearer ${accessToken}`,
         ...(init.body ? { "content-type": "application/json" } : {}),
       },
+      redirect: "error",
       signal: AbortSignal.timeout(12_000),
     });
-    const payload = (await response.json().catch(() => ({}))) as T & GraphError;
-    if (!response.ok) {
+    const payload = (await response.json().catch(() => ({}))) as T & GraphError | null;
+    if (!response.ok || !payload || typeof payload !== "object" || payload.error) {
       throw new AppError(
         502,
         "META_API_ERROR",
         "A Meta recusou a conexão. Verifique o número e as permissões do token.",
-        { providerCode: payload.error?.code, providerSubcode: payload.error?.error_subcode },
+        { providerCode: payload?.error?.code, providerSubcode: payload?.error?.error_subcode },
       );
     }
     return payload;

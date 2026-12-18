@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Inbox, MessageCircle, Send, UserRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { EmptyState, ErrorNotice, Page, PageHeader, StatusPill } from "@/components/page";
@@ -84,13 +84,25 @@ export function ConversationsPage() {
     refetchInterval: 8_000,
   });
   const form = useForm<MessageValues>({ resolver: zodResolver(messageSchema), defaultValues: { body: "" } });
+  const pendingIntents = useRef(new Map<string, string>());
   const send = useMutation({
-    mutationFn: async (values: MessageValues) => apiRequest(`/v1/conversations/${activeSelectedId}/messages`, { method: "POST", authenticated: true, body: JSON.stringify(values) }),
-    onSuccess: async () => {
-      form.reset();
-      await refreshConversationQueries(queryClient, activeSelectedId);
+    mutationFn: async (values: MessageValues & { conversationId: string; requestId: string; key: string }) =>
+      apiRequest(`/v1/conversations/${values.conversationId}/messages`, {
+        method: "POST", authenticated: true, body: JSON.stringify({ body: values.body, requestId: values.requestId }),
+      }),
+    onSuccess: async (_result, values) => {
+      pendingIntents.current.delete(values.key);
+      if (values.conversationId === activeSelectedId && form.getValues("body").trim() === values.body) form.reset();
+      await refreshConversationQueries(queryClient, values.conversationId);
     },
   });
+  const submitMessage = (values: MessageValues) => {
+    if (!activeSelectedId || send.isPending) return;
+    const key = JSON.stringify([activeSelectedId, values.body]);
+    const requestId = pendingIntents.current.get(key) ?? window.crypto.randomUUID();
+    pendingIntents.current.set(key, requestId);
+    send.mutate({ ...values, conversationId: activeSelectedId, requestId, key });
+  };
   const resolve = useMutation({
     mutationFn: async () => apiRequest(`/v1/conversations/${activeSelectedId}/resolve`, { method: "POST", authenticated: true }),
     onSuccess: async () => refreshConversationQueries(queryClient, activeSelectedId),
@@ -127,7 +139,7 @@ export function ConversationsPage() {
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50/60 p-3 sm:p-6">
                 {detail.data.messages.map((message) => <MessageBubble key={message.id} message={message} />)}
               </div>
-              <form className="border-t border-slate-100 bg-white p-3 sm:p-4" onSubmit={(event) => void form.handleSubmit((values) => send.mutate(values))(event)}><div className="flex min-w-0 items-end gap-2 sm:gap-3"><Textarea className="min-h-12 min-w-0 flex-1" rows={2} placeholder="Escreva uma resposta humana…" {...form.register("body")} /><Button className="shrink-0" type="submit" size="icon" aria-label="Enviar mensagem" disabled={send.isPending}><Send size={17} /></Button></div>{send.error ? <div className="mt-3"><ErrorNotice message={send.error.message} /></div> : null}</form>
+              <form className="border-t border-slate-100 bg-white p-3 sm:p-4" onSubmit={(event) => void form.handleSubmit(submitMessage)(event)}><div className="flex min-w-0 items-end gap-2 sm:gap-3"><Textarea className="min-h-12 min-w-0 flex-1" rows={2} placeholder="Escreva uma resposta humana…" {...form.register("body")} /><Button className="shrink-0" type="submit" size="icon" aria-label="Enviar mensagem" disabled={send.isPending}><Send size={17} /></Button></div>{send.error ? <div className="mt-3"><ErrorNotice message={send.error.message} /></div> : null}</form>
             </> : <div className="grid flex-1 place-items-center text-center text-slate-400"><div><MessageCircle className="mx-auto" size={32} /><p className="mt-3 text-sm">Selecione uma conversa</p></div></div>}
           </section>
         </div>
@@ -138,7 +150,7 @@ export function ConversationsPage() {
 
 function MessageBubble({ message }: { message: ConversationDetail["messages"][number] }) {
   const outbound = message.direction === "OUTBOUND";
-  return <div className={cn("flex min-w-0", outbound ? "justify-end" : "justify-start")}><div className={cn("min-w-0 max-w-[90%] rounded-2xl px-3 py-2.5 shadow-sm sm:max-w-[82%] sm:px-4 sm:py-3", outbound ? "rounded-br-md bg-emerald-800 text-white" : "rounded-bl-md border border-slate-200 bg-white text-slate-800")}><div className="mb-1 flex items-center gap-2 text-[9px] font-bold uppercase tracking-wider opacity-60"><span>{message.sender === "AI" ? "IA" : message.sender === "HUMAN" ? "Equipe" : "Cliente"}</span><span>{shortTime(message.createdAt)}</span></div><p className="break-anywhere whitespace-pre-wrap text-sm leading-6">{message.body}</p></div></div>;
+  return <div className={cn("flex min-w-0", outbound ? "justify-end" : "justify-start")}><div className={cn("min-w-0 max-w-[90%] rounded-2xl px-3 py-2.5 shadow-sm sm:max-w-[82%] sm:px-4 sm:py-3", outbound ? "rounded-br-md bg-emerald-800 text-white" : "rounded-bl-md border border-slate-200 bg-white text-slate-800")}><div className="mb-1 flex items-center gap-2 text-[9px] font-bold uppercase tracking-wider opacity-60"><span>{message.sender === "AI" ? "IA" : message.sender === "HUMAN" ? "Equipe" : "Cliente"}</span><span>{shortTime(message.createdAt)}</span></div><p className="break-anywhere whitespace-pre-wrap text-sm leading-6">{message.body}</p>{outbound && (message.status === "QUEUED" || message.status === "FAILED") ? <p className="mt-1 text-xs font-medium">{message.status === "QUEUED" ? "Envio não confirmado — verifique antes de reenviar" : "Envio não concluído"}</p> : null}</div></div>;
 }
 
 async function refreshConversationQueries(queryClient: ReturnType<typeof useQueryClient>, selectedId: string | null) {

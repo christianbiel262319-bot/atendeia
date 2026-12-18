@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { env } from "../../config/env.js";
+import { constantTimeEqual } from "../../core/security/crypto.js";
 import { AppError, forbidden } from "../../core/errors/app-error.js";
 import { connectWhatsAppSchema } from "./whatsapp.schemas.js";
 import { WhatsAppService } from "./whatsapp.service.js";
@@ -31,7 +32,7 @@ export class WhatsAppController {
     if (
       mode === "subscribe" &&
       typeof token === "string" &&
-      token === env.WHATSAPP_WEBHOOK_VERIFY_TOKEN &&
+      constantTimeEqual(token, env.WHATSAPP_WEBHOOK_VERIFY_TOKEN) &&
       typeof challenge === "string"
     ) {
       response.status(200).type("text/plain").send(challenge);

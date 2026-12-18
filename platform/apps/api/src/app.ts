@@ -31,6 +31,13 @@ export function createApp() {
   app.use(
     pinoHttp({
       logger,
+      serializers: {
+        req(request: Record<string, unknown>) {
+          // The verification token is a query parameter on the Meta webhook.
+          // Do not store URL queries (also useful for future reset endpoints).
+          return { ...request, url: typeof request.url === "string" ? request.url.split("?")[0] : request.url, query: undefined };
+        },
+      },
       genReqId: (request, response) => {
         const requestId = request.headers["x-request-id"]?.toString() ?? randomUUID();
         response.setHeader("x-request-id", requestId);
