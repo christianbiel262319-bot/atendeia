@@ -1,0 +1,38 @@
+name: WhatsApp V1 - PostgreSQL Redis isolados e Meta simulada
+on:
+  push:
+    branches: [test/whatsapp-v1-20261218]
+    paths:
+      - '.github/whatsapp-approval/whatsapp-v1-isolated-*.json'
+permissions:
+  contents: read
+concurrency:
+  group: atendeia-whatsapp-v1-isolated
+  cancel-in-progress: false
+jobs:
+  isolated:
+    if: github.repository == 'christianbiel262319-bot/atendeia' && github.ref == 'refs/heads/test/whatsapp-v1-20261218'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Guardas de autorização offline
+        run: node --test .github/scripts/whatsapp-v1-approval.test.mjs .github/scripts/whatsapp-v1-env-guard.test.mjs
+      - name: Confirmar marcador exclusivo
+        run: node .github/scripts/whatsapp-v1-approval.mjs
+      - name: Subir serviços descartáveis e executar apenas a suíte isolada
+        run: bash .github/scripts/run-whatsapp-v1-isolated.sh
+      - name: Publicar somente evidências sintéticas
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: whatsapp-v1-isolated-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atendeia-wa-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
