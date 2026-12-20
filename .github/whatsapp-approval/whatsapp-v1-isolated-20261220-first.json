@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "2e2feb9af03bce32c6a04a3ba1804b28a4b1e8f8",
+  "mode": "DISPOSABLE_POSTGRES_REDIS_META_SIMULATED",
+  "authorizeDisposableSqlBootstrap": true,
+  "authorizeSimulatedTestsOnly": true,
+  "realMessages": false,
+  "externalServices": false
+}
