@@ -99,7 +99,6 @@ test "$(docker exec "$redis" redis-cli SET wa:harness:identity "$nonce" NX)" = O
 docker create --name "$test_container" --network "$network" \
   --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=bind,src=$PWD/platform,dst=/app" \
-  --mount "type=bind,src=$evidence,dst=/evidence" \
   -w /app/apps/api \
   -e NODE_ENV=test -e ATENDEIA_DEPLOYMENT_STAGE=test \
   -e ATENDEIA_WA_ISOLATED_RUN=true -e "ATENDEIA_WA_RUN_NONCE=$nonce" \
@@ -110,10 +109,18 @@ docker create --name "$test_container" --network "$network" \
   -e JWT_ACCESS_SECRET=fixture-only-not-a-real-jwt-secret-for-whatsapp \
   -e SECRETS_ENCRYPTION_KEY=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc= \
   "$node_id" /app/node_modules/.bin/vitest run --config vitest.whatsapp-isolated.config.ts \
-  --reporter=default --reporter=json --outputFile=/evidence/results.json >/dev/null
+  --reporter=default --reporter=json --outputFile=/tmp/atendeia-wa-results.json >/dev/null
 test_created=1
 docker start -a "$test_container"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$test_container")" = 0
+# Copy only the synthetic result from the stopped container into the private
+# runner-owned directory. The test container never mounts that directory.
+test ! -e "$evidence/results.json"
+test ! -L "$evidence/results.json"
+docker cp "$test_container:/tmp/atendeia-wa-results.json" "$evidence/results.json"
+test -f "$evidence/results.json"
+test ! -L "$evidence/results.json"
+test -s "$evidence/results.json"
 # An empty / skipped run must not be accepted.
 docker run --rm --network none --mount "type=bind,src=$evidence,dst=/evidence,readonly" "$node_id" \
   node -e 'const r=require("/evidence/results.json"); if (r.success!==true || r.numTotalTests!==9 || r.numPassedTests!==9 || r.numFailedTests!==0 || r.numPendingTests!==0 || r.numTodoTests!==0) process.exit(1); console.log("9/9 testes de integração aprovados")'
