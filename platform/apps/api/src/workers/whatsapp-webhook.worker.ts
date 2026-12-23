@@ -11,21 +11,25 @@ import { shouldRunAiForConversation } from "../modules/conversations/conversatio
 import { WhatsAppOutboundService } from "../modules/whatsapp/outbound.service.js";
 import { assertWhatsAppEnabled, outboundIntentId, requireSingleConnection, withWhatsAppTenantLock } from "../modules/whatsapp/whatsapp-scope.js";
 import { nextOutboundStatus } from "../modules/whatsapp/delivery-status.js";
+import { addressSelect, checkIdentity, destination, inboundMessage, readIdentity, receipt } from "../modules/whatsapp/whatsapp-identity.js";
+import { confirmReceiptIdentity, reviewIdentityChange, syncContact } from "../modules/whatsapp/whatsapp-contact.js";
 
 const jobSchema = z.object({ tenantId: z.uuid(), webhookEventId: z.uuid() });
 const webhookValueSchema = z.object({
   _atendeiaBusinessAccountId: z.string().min(1),
   metadata: z.object({ phone_number_id: z.string().min(1) }),
-  contacts: z.array(z.object({ wa_id: z.string(), profile: z.object({ name: z.string().optional() }).optional() }).passthrough()).optional(),
-  messages: z.array(z.object({
-    id: z.string().min(1), from: z.string().regex(/^\d{5,15}$/u), type: z.string(),
-    text: z.object({ body: z.string() }).optional(),
-  }).passthrough()).optional(),
+  // Only parse the selected event. A malformed sibling must not poison the batch.
+  contacts: z.array(z.unknown()).default([]),
+  messages: z.array(z.object({ id: z.string().min(1) }).passthrough()).optional(),
   statuses: z.array(z.object({
     id: z.string().min(1), status: z.string(), timestamp: z.string().optional(),
   }).passthrough()).optional(),
 }).passthrough();
 type Payload = z.infer<typeof webhookValueSchema>;
+function singleEvent(payload: Payload) {
+  return (payload.messages?.length ?? 0) + (payload.statuses?.length ?? 0) === 1;
+}
+
 type Claim = { tenantId: string; webhookEventId: string; attempt: number };
 
 const aiService = new AiService();
@@ -92,30 +96,36 @@ export async function processWebhookJob(job: Pick<Job, "data" | "id">, realtimeP
 
 async function processInboundMessage(claim: Claim, externalEventId: string, payload: Payload, realtimePublisher: Redis) {
   const { tenantId } = claim;
-  const message = payload.messages?.find(item => externalEventId === `message:${item.id}`);
-  if (!message) throw new Error("Webhook message identity mismatch");
+  const matches = payload.messages?.filter(item => externalEventId === `message:${item.id}`);
+  if (matches?.length !== 1) throw new Error("Webhook message identity mismatch");
+  const message = inboundMessage.parse(matches[0]);
+  const waba = payload._atendeiaBusinessAccountId;
+  if (message.type === "system") {
+    await withWhatsAppTenantLock(tenantId, async tx => {
+      if (!await hasClaim(tx, claim)) return;
+      await requireSingleConnection(tx, tenantId, payload.metadata.phone_number_id, waba);
+      await reviewIdentityChange(tx, tenantId, waba, claim.webhookEventId, message);
+    });
+    return;
+  }
+  const identity = readIdentity(message.from, message.from_user_id, payload.contacts, singleEvent(payload));
   const body = message.type === "text" ? message.text?.body?.trim() : undefined;
 
-  const saved = await withWhatsAppTenantLock(tenantId, async (tx) => {
+  const inbound = await withWhatsAppTenantLock(tenantId, async (tx) => {
     if (!await hasClaim(tx, claim)) return null;
     await requireSingleConnection(tx, tenantId, payload.metadata.phone_number_id, payload._atendeiaBusinessAccountId);
     const prior = await tx.message.findUnique({
       where: { tenantId_externalMessageId: { tenantId, externalMessageId: message.id } },
-      select: { conversationId: true, direction: true, conversation: { select: { contact: { select: { whatsappUserId: true } } } } },
+      select: { conversationId: true, direction: true, conversation: { select: { contact: { select: addressSelect } } } },
     });
     if (prior) {
-      if (prior.direction !== "INBOUND" || prior.conversation.contact.whatsappUserId !== message.from) throw new Error("Webhook message identity mismatch");
-      return tx.conversation.findFirstOrThrow({ where: { id: prior.conversationId, tenantId } });
+      if (prior.direction !== "INBOUND") throw new Error("Webhook message identity mismatch");
+      const target = checkIdentity(prior.conversation.contact, identity, waba);
+      const conversation = await tx.conversation.findFirstOrThrow({ where: { id: prior.conversationId, tenantId } });
+      return { conversation, target };
     }
-    const contactProfile = payload.contacts?.find(contact => contact.wa_id === message.from);
-    const receivedAt = new Date();
-    const contact = await tx.contact.upsert({
-      where: { tenantId_whatsappUserId: { tenantId, whatsappUserId: message.from } },
-      create: { tenantId, whatsappUserId: message.from, phoneE164: `+${message.from}`,
-        displayName: contactProfile?.profile?.name ?? null, source: "WHATSAPP", lastInteractionAt: receivedAt },
-      update: { phoneE164: `+${message.from}`, source: "WHATSAPP", lastInteractionAt: receivedAt, archivedAt: null,
-        ...(contactProfile?.profile?.name ? { displayName: contactProfile.profile.name } : {}) },
-    });
+    const contact = await syncContact(tx, tenantId, waba, identity);
+    const target = destination(contact, waba);
     let conversation = await tx.conversation.findFirst({
       where: { tenantId, contactId: contact.id, status: { in: ["OPEN", "WAITING_HUMAN", "WITH_HUMAN"] } },
       orderBy: { updatedAt: "desc" },
@@ -125,9 +135,10 @@ async function processInboundMessage(claim: Claim, externalEventId: string, payl
       tenantId, conversationId: conversation.id, externalMessageId: message.id,
       direction: "INBOUND", sender: "CUSTOMER", status: "RECEIVED", body: body || `[Mensagem ${message.type} recebida]`,
     } });
-    return conversation;
+    return { conversation, target };
   });
-  if (!saved) return;
+  if (!inbound) return;
+  const { conversation: saved, target } = inbound;
   const notify = () => publishTenantEvent(realtimePublisher, tenantId, { type: "conversation.updated", conversationId: saved.id });
   if (!shouldRunAiForConversation(saved)) { await notify(); return; }
 
@@ -160,10 +171,12 @@ async function processInboundMessage(claim: Claim, externalEventId: string, payl
   } else {
     const result = await outboundService.send({
       tenantId, conversationId: saved.id, phoneNumberId: payload.metadata.phone_number_id,
-      businessAccountId: payload._atendeiaBusinessAccountId, to: message.from, body: answer.answer,
+      businessAccountId: waba, to: target, body: answer.answer,
       sender: "AI", webhookEventId: claim.webhookEventId, attempt: claim.attempt, ai: answer,
     });
-    if (result?.status === "QUEUED" || result?.status === "FAILED") {
+    if (!result) {
+      await markWaitingForHuman(claim, saved.id, "WHATSAPP_DESTINATION_RECHECK");
+    } else if (result.status === "QUEUED" || result.status === "FAILED") {
       await markWaitingForHuman(claim, saved.id, "WHATSAPP_DELIVERY_UNCERTAIN");
     }
   }
@@ -185,16 +198,24 @@ async function markWaitingForHuman(claim: Claim, conversationId: string, reason:
 }
 
 async function processStatus(claim: Claim, externalEventId: string, payload: Payload) {
-  const status = payload.statuses?.find(item => externalEventId === `status:${item.id}:${item.status}:${item.timestamp ?? "unknown"}`);
-  if (!status) throw new Error("Webhook status identity mismatch");
+  const statuses = payload.statuses?.filter(item => externalEventId === `status:${item.id}:${item.status}:${item.timestamp ?? "unknown"}`);
+  const status = statuses?.[0];
+  if (!status || statuses.length !== 1) throw new Error("Webhook status identity mismatch");
   await withWhatsAppTenantLock(claim.tenantId, async (tx) => {
     if (!await hasClaim(tx, claim)) return;
     await requireSingleConnection(tx, claim.tenantId, payload.metadata.phone_number_id, payload._atendeiaBusinessAccountId);
     const message = await tx.message.findUnique({
       where: { tenantId_externalMessageId: { tenantId: claim.tenantId, externalMessageId: status.id } },
-      select: { id: true, status: true, direction: true },
+      select: { id: true, status: true, direction: true,
+        conversation: { select: { contact: { select: { id: true, ...addressSelect } } } } },
     });
     if (!message || message.direction !== "OUTBOUND") return;
+    const recipient = receipt.parse(status);
+    // Legacy receipts may carry only the scoped external message ID.
+    if (recipient.recipient_id || recipient.recipient_user_id || payload.contacts.length) {
+      const identity = readIdentity(recipient.recipient_id, recipient.recipient_user_id, payload.contacts, singleEvent(payload));
+      await confirmReceiptIdentity(tx, claim.tenantId, payload._atendeiaBusinessAccountId, message.conversation.contact, identity, status.status);
+    }
     const next = nextOutboundStatus(message.status, status.status);
     if (next !== message.status) await tx.message.updateMany({
       where: { id: message.id, tenantId: claim.tenantId, direction: "OUTBOUND", status: message.status },

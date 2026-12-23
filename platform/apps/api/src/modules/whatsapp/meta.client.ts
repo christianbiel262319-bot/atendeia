@@ -1,3 +1,4 @@
+import { metaDestination } from "./whatsapp-identity.js";
 import { env } from "../../config/env.js";
 import { AppError } from "../../core/errors/app-error.js";
 
@@ -40,7 +41,7 @@ export class MetaWhatsAppClient {
         body: JSON.stringify({
           messaging_product: "whatsapp",
           recipient_type: "individual",
-          to: input.to,
+          ...metaDestination(input.to),
           type: "text",
           text: { preview_url: false, body: input.body },
         }),

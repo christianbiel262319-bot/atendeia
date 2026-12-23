@@ -1,0 +1,93 @@
+{
+  "base": "7eca847ba7d50808133361e3cddb67520060a65d",
+  "originalPatchSha256": "475bdd6d580ad2a71d3366eda07769d88d0b228f81104fe1f50437ede9a9bf48",
+  "ddl": ".github/fixtures/whatsapp-v11/contatos-bsuid.sql.txt",
+  "bootstrap": {
+    "platform/apps/api/prisma/migrations/20260817010000_init/migration.sql": "a1229a07ef23c8971c5bb79028bc8bc49b4cbf67ecb01453c6f97a14e461c3d1",
+    "platform/apps/api/prisma/migrations/20260819090000_auth_lifecycle/migration.sql": "0372106adefc7175899a91f076d2f82e2c0b28bfb4f8c91e14bc2a1366639626",
+    "platform/apps/api/prisma/migrations/20260819100000_tenant_relational_guards/migration.sql": "6a6e002f1e42d8c3c91abbd5f4975f0bb567865d25d92eaea3d040e3b2a76af8",
+    "platform/apps/api/prisma/migrations/20260819110000_crm_knowledge_expansion/migration.sql": "b0786c818a3d728ca38c22fbd94830048a60d8f3c4e48fa3f8912606e34e1502",
+    "platform/apps/api/prisma/migrations/20260823090000_platform_membership/migration.sql": "187db38c2f6cb55504e79186f377f83e9e400bf97bdebaeadf9ec13bd2fab735",
+    "platform/apps/api/prisma/migrations/20260906201000_publish_definitive_billing_plans/migration.sql": "246245e25545b740c8c77f2056d3de8c7c4843ad0f60f921a3df51d32020422c",
+    "platform/apps/api/prisma/migrations/20261031180000_media_cleanup_outbox/migration.sql": "02c72b464ff915bb60e77179531735507772fd5f73aa5456ae36b7cb0c0b1f09",
+    "platform/apps/api/prisma/migrations/20261214170000_cloudinary_immutable_identity/migration.sql": "09f0a1530c8fb36d0e6feefe11a86ad74de82fe3c885b4c2032b5516004cd240"
+  },
+  "original": {
+    "platform/apps/api/prisma/schema.prisma": "adc2982cc3a7d0f8d51d5199a56dda05fe40e57f71734286729674592098b0a7",
+    "platform/apps/api/src/modules/conversations/conversation.service.ts": "135c2c959e594dff43cc91d16723838960b5e4c9152285738d4220402a0ddf7d",
+    "platform/apps/api/src/modules/crm/crm.service.ts": "99110c5558a7dc708f9424d41939dcff1018292112b2fb5dc60a3488da3d7ed8",
+    "platform/apps/api/src/modules/whatsapp/README.md": "32a38d279c66b870a4f967825b0e37d708f2b5aa95c381804a72682f6d6d8dfc",
+    "platform/apps/api/src/modules/whatsapp/meta.client.ts": "b1f1316ac0022cad255282076bfb0feb0f301091450e8a6f737d3fa0c56da056",
+    "platform/apps/api/src/modules/whatsapp/outbound.service.ts": "72e3434bdad6f448ab0a1374982fc3b0938984c9a5284b1ac689ddb05a5f6992",
+    "platform/apps/api/src/modules/whatsapp/whatsapp-contact.ts": "f345c520e91e846dd3031726f09fe85d549b62da419fbf71d2e2ebb4720b1c93",
+    "platform/apps/api/src/modules/whatsapp/whatsapp-identity.ts": "102d9fb0853c5f9c99ade1c4515ee65bf883c333264cc5647bc7996305e70645",
+    "platform/apps/api/src/workers/whatsapp-webhook.worker.ts": "92637bc11b50fa29c0152a2e8bd4c8f9aad62b7eef5fd1e92c2bc442b85de60c",
+    "platform/apps/api/tests/whatsapp-v1.test.ts": "e651edfa0954028245554eff77061aca384074aeb6a5f6b11fe3a5fd7a038a32",
+    "platform/apps/web/src/pages/contacts-bsuid.test.ts": "86c9c4620d5a18be76bee329b9c973298195f7bb28be8891e2f50d15d2f5b50b",
+    "platform/apps/web/src/pages/contacts-page.tsx": "d377eeff45cd0b4223013961d67e784f8e610af019008edcc588e8164f7b0e77",
+    "platform/apps/web/src/pages/conversations-bsuid.test.tsx": "f20d3b778b885eed8195f85fb78341ffa2f67158f89d6373649c481f869e176c",
+    "platform/apps/web/src/pages/conversations-page.tsx": "81dce11a42a569e2c9e238cb5f852b255ad312bfd7dbaadd6643ced196b84056"
+  },
+  "preserved": {
+    ".github/scripts/run-whatsapp-v1-isolated.sh": "6d2f8641733865bcaac257535cc4f8539f466fb049124cf56f09808bcad88925",
+    ".github/scripts/whatsapp-v1-approval.mjs": "cf8f598063dd54fe540e39994c9a98df912c3849ca7b8226b4be865325cf5ff5",
+    ".github/scripts/whatsapp-v1-approval.test.mjs": "0e190e8ff69bc82faaf320f515c34e0224fbbf5c5d71f7c50716f48cdf18cfca",
+    ".github/scripts/whatsapp-v1-env-guard.test.mjs": "88bd26a8a51d668ce99fbc70c26e1936001fe31e711fe095d459a407b37c1be6",
+    ".github/workflows/whatsapp-v1-isolated.yml": "a7c9fb0a60811d8efcf2e149288d8432881969f2f7615d2a047ba4b7b1119eb7",
+    "platform/apps/api/vitest.whatsapp-isolated.config.ts": "40f94e750f72d5e8520ff07fe6e7a046bd79256d4a5e15ae75032ee9ec082254",
+    "platform/apps/api/tests/whatsapp-isolated.setup.ts": "8f19f731c2efb42fe16f30405cfaf9e5358d2195618e754823b38db035a0bd9c",
+    "platform/apps/api/tests/whatsapp-v1.isolated.acceptance.ts": "a1d5cebec2c043ac21e82ce12b5d5a90edd34c0e5e3391a80cbc498193daf880",
+    "platform/apps/api/prisma.config.ts": "a6863b170cbc5f508697680fa2dc4088e64a9ac47fbd38098b71693a26908d15",
+    "platform/package-lock.json": "2b8ce42915ff8394e81fa7d76980c8a981b366d9d623ad6c647db6a5c184fcd4",
+    "package-lock.json": "f5fcd299f82da6cc5d46490d18088f925572c0a1f0910f3a9036ac31ad2875fa",
+    "platform/package.json": "a6c1b892d2c31528d1abb2f8c27f80f5e8be86177faaa43e3aa028208c5dd8ef",
+    "platform/apps/api/package.json": "79a7f878ef2a1e7b8b0b3fa27dbd58d780ccf16e0e8973f898503d6460c2889c",
+    "platform/apps/web/package.json": "021306df23d2edfaadfd60f1e69d703279e796872d3d7c1fe0f430a584166829"
+  },
+  "extra": {
+    ".github/fixtures/whatsapp-v11/contatos-bsuid.sql.txt": "870cb40932ff5734bdaee960255000481002f26756ddfe9accbf9862a636214c",
+    ".github/scripts/run-whatsapp-v11-isolated.sh": "8d4db15940cf0b9a91e86982b4067b775468c07d243583d03369b06f7ab330e9",
+    ".github/scripts/whatsapp-v11-guard.mjs": "fb709381a06d5591c098528ad090934107110c2158e31e569e0c351f47715d41",
+    ".github/scripts/whatsapp-v11-guard.test.mjs": "ad783aee5bd7ebf53ea3ffd9a283f7fe679e1ed4f48c08ec8750e18f4dc44837",
+    ".github/workflows/whatsapp-v11-isolated.yml": "3a35df472d8b376fd58eb3b1ae988c7ebd754db6ef0bee47ba609a949731a5af",
+    "platform/apps/api/tests/whatsapp-bsuid.isolated.acceptance.ts": "66f63c72f81a90a01ac84084b3a4911d96be2a5e37b37a90b50800da4a4fd3e2",
+    "platform/apps/api/vitest.whatsapp-bsuid.config.ts": "bcac23f811a78d41929f232f5cb2580e688092e19f55ecc253bde3fd5b708af8"
+  },
+  "suites": {
+    "v1": {
+      "file": "tests/whatsapp-v1.isolated.acceptance.ts",
+      "titles": [
+        "01: concorrência real pelo mesmo número permite um dono e um token",
+        "02: dois números concorrentes no mesmo tenant não substituem a conexão",
+        "03: dois envios concorrentes com mesma operação têm uma reserva e um POST simulado",
+        "04: falha ambígua de transporte mantém reserva durável e não reenvia",
+        "05: conflito real na confirmação do PostgreSQL não libera novo POST",
+        "06: tenants não cruzam conversa, segredo nem requestId",
+        "07: webhook repetido usa fila real, grava entrada única e transfere sem IA",
+        "08: retomada de PROCESSING por worker novo bloqueia tentativa antiga e não duplica a entrada",
+        "09: recibos fora de ordem passam pela fila sem regredir READ nem cruzar tenant"
+      ]
+    },
+    "bsuid": {
+      "file": "tests/whatsapp-bsuid.isolated.acceptance.ts",
+      "titles": [
+        "B01 · Assinatura inválida e WABA divergente impedem a entrada",
+        "B02 · BSUID de 131 caracteres sem telefone recebe resposta humana por recipient",
+        "B03 · Perfil único sem número mantém a caixa das letras e distingue dois códigos",
+        "B04 · Duas entradas concorrentes e uma repetição criam uma ficha e duas mensagens",
+        "B05 · Telefone legado recebe BSUID comprovado e passa de to para recipient",
+        "B06 · BSUID recebe o número explícito sem perder a conversa nem a prioridade",
+        "B07 · Mesmo BSUID e mesma operação em duas empresas mantêm históricos e tokens separados",
+        "B08 · Colisão de duas fichas falha após as tentativas e preserva os dois históricos",
+        "B09 · Troca de BSUID suspende envio e mantém o histórico com o vínculo anterior",
+        "B10 · Troca de número bloqueia a ficha legada sem copiar dados para outro número",
+        "B11 · Recibo positivo vincula o BSUID e recibos tardios não revertem READ",
+        "B12 · Recibo de falha sem contacts não vincula outro identificador nem reenvia",
+        "B13 · Destinatário incompatível não altera a entrega nem a identidade",
+        "B14 · Timeout com dois identificadores preserva a reserva e impede fallback ao telefone",
+        "B15 · Retomada por worker novo com IA simulada não duplica a reserva por BSUID",
+        "B16 · Restrições reais impedem fichas vazias, vínculos inválidos e duplicação"
+      ]
+    }
+  }
+}

@@ -468,7 +468,11 @@ model AiConfiguration {
 model Contact {
   id              String         @id @default(uuid()) @db.Uuid
   tenantId        String         @db.Uuid
-  whatsappUserId  String         @db.VarChar(80)
+  // Legacy numeric WhatsApp ID. A BSUID-only contact has no phone.
+  whatsappUserId  String?        @db.VarChar(80)
+  whatsappBsuid   String?        @db.VarChar(131)
+  whatsappBsuidWabaId String?    @db.VarChar(80)
+  whatsappIdentityReview Boolean @default(false)
   phoneE164       String?        @db.VarChar(20)
   displayName     String?        @db.VarChar(160)
   email           String?        @db.VarChar(254)
@@ -483,6 +487,7 @@ model Contact {
   notes           ContactNote[]
 
   @@unique([tenantId, whatsappUserId])
+  @@unique([tenantId, whatsappBsuid])
   @@unique([tenantId, id])
   @@index([tenantId, archivedAt, updatedAt])
   @@index([tenantId, lastInteractionAt])

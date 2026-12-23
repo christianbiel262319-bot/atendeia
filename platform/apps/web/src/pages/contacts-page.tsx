@@ -28,7 +28,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest } from "@/lib/api";
 
-const contactFormSchema = z.object({
+export const contactFormSchema = z.object({
   displayName: z.string().trim().min(1, "Informe o nome").max(160),
   phoneE164: z.string().trim().regex(/^\+[\d\s()-]{8,25}$/u, "Use o formato internacional, por exemplo +5511999999999"),
   email: z.union([z.literal(""), z.email("Informe um e-mail válido")]),
@@ -36,6 +36,12 @@ const contactFormSchema = z.object({
     const tags = parseTags(value);
     return tags.length <= 20 && tags.every((tag) => tag.length <= 40);
   }, "Use no máximo 20 tags de até 40 caracteres"),
+});
+
+// Synced contacts may arrive without a phone or a profile name.
+export const syncedContactFormSchema = contactFormSchema.extend({
+  phoneE164: z.string(),
+  displayName: z.string().trim().max(160),
 });
 
 const noteSchema = z.object({ body: z.string().trim().min(1, "Escreva a nota").max(5_000) });
@@ -227,12 +233,15 @@ function ContactDetailDialog({ id, onClose }: { id: string | null; onClose: () =
     enabled: Boolean(id),
   });
   const contact = detail.data;
-  const form = useForm<ContactValues>({ resolver: zodResolver(contactFormSchema), defaultValues: { displayName: "", phoneE164: "+55", email: "", tags: "" } });
+  const form = useForm<ContactValues>({
+    resolver: zodResolver(contact?.source === "WHATSAPP" ? syncedContactFormSchema : contactFormSchema),
+    defaultValues: { displayName: "", phoneE164: "", email: "", tags: "" },
+  });
   const noteForm = useForm<NoteValues>({ resolver: zodResolver(noteSchema), defaultValues: { body: "" } });
 
   useEffect(() => {
     if (!contact) return;
-    form.reset({ displayName: contact.displayName ?? "", phoneE164: contact.phoneE164 ?? "+55", email: contact.email ?? "", tags: contact.tags.join(", ") });
+    form.reset({ displayName: contact.displayName ?? "", phoneE164: contact.phoneE164 ?? "", email: contact.email ?? "", tags: contact.tags.join(", ") });
   }, [contact, form]);
 
   const refresh = async () => {
@@ -245,7 +254,7 @@ function ContactDetailDialog({ id, onClose }: { id: string | null; onClose: () =
     mutationFn: async (values: ContactValues) => apiRequest(`/v1/crm/contacts/${id}`, {
       method: "PATCH",
       authenticated: true,
-      body: JSON.stringify({ displayName: values.displayName, ...(contact?.source !== "WHATSAPP" ? { phoneE164: values.phoneE164 } : {}), email: values.email || null, tags: parseTags(values.tags) }),
+      body: JSON.stringify(contactUpdate(values, contact?.source === "WHATSAPP")),
     }),
     onSuccess: async () => { await refresh(); setEditing(false); setFeedback("Contato atualizado com sucesso."); },
   });
@@ -295,7 +304,7 @@ function ContactDetailDialog({ id, onClose }: { id: string | null; onClose: () =
                   {editing ? (
                     <form className="mt-5 grid gap-4" onSubmit={(event) => void form.handleSubmit((values) => save.mutate(values))(event)}>
                       <Field label="Nome" error={form.formState.errors.displayName?.message}><Input {...form.register("displayName")} /></Field>
-                      <Field label="Telefone" error={form.formState.errors.phoneE164?.message} hint={contact.source === "WHATSAPP" ? "Sincronizado pela Meta e protegido contra alteração manual." : undefined}><Input disabled={contact.source === "WHATSAPP"} {...form.register("phoneE164")} /></Field>
+                      <Field label="Telefone" error={form.formState.errors.phoneE164?.message} hint={contact.source === "WHATSAPP" ? "Sincronizado pela Meta e protegido contra alteração manual." : undefined}><Input readOnly={contact.source === "WHATSAPP"} placeholder="Telefone não informado" {...form.register("phoneE164")} /></Field>
                       <Field label="E-mail" error={form.formState.errors.email?.message}><Input type="email" {...form.register("email")} /></Field>
                       <Field label="Tags separadas por vírgula" error={form.formState.errors.tags?.message}><Input {...form.register("tags")} /></Field>
                       <Button className="w-full sm:w-fit" type="submit" size="sm" disabled={save.isPending}>{save.isPending ? "Salvando…" : "Salvar alterações"}</Button>
@@ -345,6 +354,13 @@ function ContactDetailDialog({ id, onClose }: { id: string | null; onClose: () =
 
 function ContactField({ icon: Icon, label, value }: { icon: typeof Mail; label: string; value: string }) {
   return <div className="flex items-start gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-brand bg-slate-100 text-slate-500"><Icon size={15} /></span><div><dt className="text-[10px] font-bold tracking-wide text-slate-400">{label.toUpperCase()}</dt><dd className="mt-1 break-words text-slate-700">{value}</dd></div></div>;
+}
+
+export function contactUpdate(values: ContactValues, synced: boolean) {
+  return {
+    displayName: values.displayName || null, ...(synced ? {} : { phoneE164: values.phoneE164 }),
+    email: values.email || null, tags: parseTags(values.tags),
+  };
 }
 
 function parseTags(value: string): string[] {

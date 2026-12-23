@@ -53,7 +53,7 @@ export class ConversationService {
     const conversation = await prisma.conversation.findFirst({
       where: { id, tenantId: context.tenantId },
       include: {
-        contact: true,
+        contact: { omit: { whatsappBsuid: true, whatsappBsuidWabaId: true } },
         messages: { orderBy: { createdAt: "asc" }, take: 500 },
       },
     });

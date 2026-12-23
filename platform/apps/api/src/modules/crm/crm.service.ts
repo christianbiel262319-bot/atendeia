@@ -124,10 +124,10 @@ export class CrmService {
   async update(context: TenantContext, id: string, input: ContactMutationInput) {
     const existing = await prisma.contact.findFirst({
       where: { id, tenantId: context.tenantId },
-      select: { source: true },
+      select: { source: true, whatsappBsuid: true, whatsappIdentityReview: true },
     });
     if (!existing) throw new AppError(404, "NOT_FOUND", "Contato não encontrado");
-    if (input.phoneE164 && existing.source === "WHATSAPP") {
+    if (input.phoneE164 && (existing.source === "WHATSAPP" || existing.whatsappBsuid || existing.whatsappIdentityReview)) {
       throw new AppError(409, "SYNCED_PHONE", "O telefone deste contato é sincronizado pelo WhatsApp");
     }
     const data: Prisma.ContactUpdateManyMutationInput = {
@@ -136,7 +136,11 @@ export class CrmService {
       ...(input.tags !== undefined ? { tags: normalizeTags(input.tags) } : {}),
       ...(input.phoneE164 ? { phoneE164: input.phoneE164, whatsappUserId: input.phoneE164.slice(1) } : {}),
     };
-    await ensureChanged(prisma.contact.updateMany({ where: { id, tenantId: context.tenantId }, data }));
+    await ensureChanged(prisma.contact.updateMany({
+      where: { id, tenantId: context.tenantId,
+        ...(input.phoneE164 ? { source: existing.source, whatsappBsuid: null, whatsappIdentityReview: false } : {}) },
+      data,
+    }));
     const contact = await prisma.contact.findFirstOrThrow({
       where: { id, tenantId: context.tenantId },
       select: contactSummarySelect,

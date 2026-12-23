@@ -2,6 +2,7 @@ import { AppError, forbidden } from "../../core/errors/app-error.js";
 import { decryptSecret, sha256 } from "../../core/security/crypto.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { shouldRunAiForConversation } from "../conversations/conversation-policy.js";
+import { addressSelect, destination } from "./whatsapp-identity.js";
 import { MetaWhatsAppClient } from "./meta.client.js";
 import { assertWhatsAppEnabled, outboundIntentId, requireSingleConnection, withWhatsAppTenantLock } from "./whatsapp-scope.js";
 
@@ -21,7 +22,7 @@ async function currentScope(tx: Prisma.TransactionClient, input: Intent, bound?:
     input.sender === "AI" ? input.businessAccountId : bound?.businessAccountId);
   const conversation = await tx.conversation.findFirst({
     where: { id: input.conversationId, tenantId: input.tenantId },
-    select: { id: true, assignedMembershipId: true, status: true, contact: { select: { whatsappUserId: true } } },
+    select: { id: true, assignedMembershipId: true, status: true, contact: { select: addressSelect } },
   });
   if (!conversation) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada");
   if (input.sender === "AI") {
@@ -29,7 +30,7 @@ async function currentScope(tx: Prisma.TransactionClient, input: Intent, bound?:
       where: { id: input.webhookEventId, tenantId: input.tenantId, status: "PROCESSING", attempts: input.attempt, eventType: "message" },
       select: { id: true },
     });
-    if (!claim || conversation.contact.whatsappUserId !== input.to ||
+    if (!claim || destination(conversation.contact, connection.businessAccountId) !== input.to ||
         !shouldRunAiForConversation(conversation)) return null;
     return { connection, conversation, membershipId: null };
   }
@@ -78,6 +79,7 @@ export class WhatsAppOutboundService {
         return { message: prior, created: false as const };
       }
       if (!scope) return null;
+      const target = destination(scope.conversation.contact, scope.connection.businessAccountId);
       const message = await tx.message.create({
         data: {
           id, tenantId: input.tenantId, conversationId: input.conversationId, direction: "OUTBOUND",
@@ -94,7 +96,10 @@ export class WhatsAppOutboundService {
           data: { status: "WITH_HUMAN", assignedMembershipId: scope.membershipId },
         });
       }
-      return { message, created: true as const, bound: { phoneNumberId: scope.connection.phoneNumberId, businessAccountId: scope.connection.businessAccountId } };
+      return { message, created: true as const, bound: {
+        phoneNumberId: scope.connection.phoneNumberId, businessAccountId: scope.connection.businessAccountId,
+        target,
+      } };
     });
     if (!reservation || !reservation.created) return reservation?.message ?? null;
 
@@ -107,6 +112,7 @@ export class WhatsAppOutboundService {
       try {
         assertWhatsAppEnabled();
         scope = await currentScope(tx, input, reservation.bound);
+        if (scope && destination(scope.conversation.contact, scope.connection.businessAccountId) !== reservation.bound.target) scope = null;
         if (input.sender === "HUMAN" && scope?.conversation.status !== "WITH_HUMAN") scope = null;
       } catch {
         scope = null;
@@ -135,7 +141,7 @@ export class WhatsAppOutboundService {
         const sent = await metaClient.sendText({
           phoneNumberId: scope.connection.phoneNumberId,
           accessToken,
-          to: scope.conversation.contact.whatsappUserId,
+          to: reservation.bound.target,
           body: message.body,
         });
         const returnedId = Array.isArray(sent.messages) ? sent.messages[0]?.id : undefined;

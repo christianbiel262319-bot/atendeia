@@ -1,0 +1,44 @@
+name: WhatsApp V1.1 BSUID isolado com Meta simulada
+on:
+  push:
+    branches: [test/whatsapp-v11-bsuid-20261221]
+    paths:
+      - '.github/whatsapp-approval/whatsapp-v11-bsuid-*.json'
+permissions:
+  contents: read
+concurrency:
+  group: atendeia-whatsapp-v11-isolated
+  cancel-in-progress: false
+jobs:
+  isolated:
+    if: >-
+      github.repository == 'christianbiel262319-bot/atendeia' &&
+      github.ref == 'refs/heads/test/whatsapp-v11-bsuid-20261221' &&
+      github.actor == 'christianbiel262319-bot' && github.run_attempt == 1 &&
+      github.event.created == false && github.event.forced == false && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Conferir escopo, revisão e marcador exclusivo da V1.1
+        run: node .github/scripts/whatsapp-v11-guard.mjs authorize
+      - name: Verificar proteções das duas versões
+        run: node --test .github/scripts/whatsapp-v1-approval.test.mjs .github/scripts/whatsapp-v1-env-guard.test.mjs .github/scripts/whatsapp-v11-guard.test.mjs
+      - name: Validar os dois conjuntos em ambiente descartável
+        run: bash .github/scripts/run-whatsapp-v11-isolated.sh
+      - name: Guardar somente evidências filtradas
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: whatsapp-v11-isolated-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atendeia-wa11-evidence/
+          if-no-files-found: error
+          retention-days: 7

@@ -18,7 +18,7 @@ type ConversationRow = {
   status: string;
   needsHumanReason: string | null;
   updatedAt: string;
-  contact: { id: string; displayName: string | null; phoneE164: string | null; tags: string[] };
+  contact: { id: string; displayName: string | null; phoneE164: string | null; whatsappIdentityReview?: boolean; tags: string[] };
   messages: Array<{ body: string; sender: string; createdAt: string; status: string }>;
 };
 type ConversationDetail = Omit<ConversationRow, "messages"> & {
@@ -97,7 +97,7 @@ export function ConversationsPage() {
     },
   });
   const submitMessage = (values: MessageValues) => {
-    if (!activeSelectedId || send.isPending) return;
+    if (!activeSelectedId || send.isPending || detail.data?.contact.whatsappIdentityReview) return;
     const key = JSON.stringify([activeSelectedId, values.body]);
     const requestId = pendingIntents.current.get(key) ?? window.crypto.randomUUID();
     pendingIntents.current.set(key, requestId);
@@ -130,7 +130,7 @@ export function ConversationsPage() {
             {detail.data ? <>
               <header className="flex min-h-16 items-center gap-2 border-b border-slate-100 px-2 py-2 min-[360px]:gap-3 min-[360px]:px-3 sm:px-5 sm:py-3">
                 <button className="grid size-10 shrink-0 place-items-center rounded-brand text-slate-600 hover:bg-slate-100 lg:hidden" type="button" onClick={() => setSelectedId(null)} aria-label="Voltar para a lista de conversas"><ArrowLeft size={20} /></button>
-                <div className="min-w-0 flex-1"><strong className="block truncate text-sm">{detail.data.contact.displayName ?? detail.data.contact.phoneE164 ?? "Cliente"}</strong><span className="mt-1 block truncate text-xs text-slate-400">{detail.data.contact.phoneE164}</span></div>
+                <div className="min-w-0 flex-1"><strong className="block truncate text-sm">{detail.data.contact.displayName ?? detail.data.contact.phoneE164 ?? "Cliente"}</strong><span className="mt-1 block truncate text-xs text-slate-400">{detail.data.contact.phoneE164 ?? "Telefone não informado"}</span></div>
                 <div className="flex shrink-0 items-center gap-2"><span className="hidden min-[390px]:inline-flex"><StatusPill value={detail.data.status} /></span>{detail.data.status !== "RESOLVED" ? <Button className="px-2.5" variant="outline" size="sm" disabled={resolve.isPending} onClick={() => resolve.mutate()}><CheckCircle2 size={15} /><span className="hidden sm:inline">Resolver</span></Button> : null}</div>
               </header>
               <div className="border-b border-slate-100 px-3 py-2 min-[390px]:hidden"><StatusPill value={detail.data.status} /></div>
@@ -139,7 +139,11 @@ export function ConversationsPage() {
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50/60 p-3 sm:p-6">
                 {detail.data.messages.map((message) => <MessageBubble key={message.id} message={message} />)}
               </div>
-              <form className="border-t border-slate-100 bg-white p-3 sm:p-4" onSubmit={(event) => void form.handleSubmit(submitMessage)(event)}><div className="flex min-w-0 items-end gap-2 sm:gap-3"><Textarea className="min-h-12 min-w-0 flex-1" rows={2} placeholder="Escreva uma resposta humana…" {...form.register("body")} /><Button className="shrink-0" type="submit" size="icon" aria-label="Enviar mensagem" disabled={send.isPending}><Send size={17} /></Button></div>{send.error ? <div className="mt-3"><ErrorNotice message={send.error.message} /></div> : null}</form>
+              {detail.data.contact.whatsappIdentityReview ? (
+                <div role="status" className="border-t border-amber-100 bg-amber-50 p-3 text-sm text-amber-900">
+                  O WhatsApp informou uma mudança de identidade. Envio suspenso até a revisão do contato.
+                </div>
+              ) : <form className="border-t border-slate-100 bg-white p-3 sm:p-4" onSubmit={(event) => void form.handleSubmit(submitMessage)(event)}><div className="flex min-w-0 items-end gap-2 sm:gap-3"><Textarea className="min-h-12 min-w-0 flex-1" rows={2} placeholder="Escreva uma resposta humana…" {...form.register("body")} /><Button className="shrink-0" type="submit" size="icon" aria-label="Enviar mensagem" disabled={send.isPending}><Send size={17} /></Button></div>{send.error ? <div className="mt-3"><ErrorNotice message={send.error.message} /></div> : null}</form>}
             </> : <div className="grid flex-1 place-items-center text-center text-slate-400"><div><MessageCircle className="mx-auto" size={32} /><p className="mt-3 text-sm">Selecione uma conversa</p></div></div>}
           </section>
         </div>

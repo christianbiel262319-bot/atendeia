@@ -1,0 +1,31 @@
+-- AtendeIA • V1.1 • PROPOSTA DE REVISÃO • NÃO EXECUTADA
+-- Fora de prisma/migrations e do patch. Sem aplicação durante a auditoria.
+-- PostgreSQL. Sem regravar o histórico, fazer backfill ou recriar os oito SQL.
+-- Planejar janela de bloqueio e testar os dados legados em ambiente descartável.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE "Contact"
+  ALTER COLUMN "whatsappUserId" DROP NOT NULL,
+  ADD COLUMN "whatsappBsuid" VARCHAR(131) COLLATE "C",
+  ADD COLUMN "whatsappBsuidWabaId" VARCHAR(80),
+  ADD COLUMN "whatsappIdentityReview" BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD CONSTRAINT "Contact_whatsapp_identity_required"
+    CHECK ("whatsappUserId" IS NOT NULL OR "whatsappBsuid" IS NOT NULL),
+  ADD CONSTRAINT "Contact_whatsapp_bsuid_pair"
+    CHECK (("whatsappBsuid" IS NULL) = ("whatsappBsuidWabaId" IS NULL)),
+  ADD CONSTRAINT "Contact_whatsapp_bsuid_format"
+    CHECK ("whatsappBsuid" IS NULL OR "whatsappBsuid" ~ '^[A-Z]{2}[.][A-Za-z0-9]{1,128}$'),
+  ADD CONSTRAINT "Contact_whatsapp_bsuid_waba_format"
+    CHECK ("whatsappBsuidWabaId" IS NULL OR "whatsappBsuidWabaId" ~ '^[0-9]{5,80}$'),
+  ADD CONSTRAINT "Contact_whatsapp_phone_when_linked"
+    CHECK ("whatsappBsuid" IS NULL OR
+      ("whatsappUserId" IS NULL AND "phoneE164" IS NULL) OR
+      ("whatsappUserId" IS NOT NULL AND "whatsappUserId" ~ '^[1-9][0-9]{4,14}$'
+       AND ("phoneE164" IS NULL OR "phoneE164" = ('+' || "whatsappUserId"))));
+
+-- O índice legado em (tenantId, whatsappUserId) permanece. Nulos são distintos.
+CREATE UNIQUE INDEX "Contact_tenantId_whatsappBsuid_key"
+  ON "Contact" ("tenantId", "whatsappBsuid");
+
+COMMIT;
