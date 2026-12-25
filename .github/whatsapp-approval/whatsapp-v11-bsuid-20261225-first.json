@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "sourceCommit": "7eca847ba7d50808133361e3cddb67520060a65d",
+  "baseCommit": "bbbc38f03fdfec6d120631f625cff0ab60b7d40b",
+  "candidateTree": "f772772437e0a641a4e5f0e5eba129da511404b3",
+  "mode": "V11_BSUID_DISPOSABLE_POSTGRES_REDIS_META_MOCK",
+  "bootstrapSqlCount": 8,
+  "disposableDdlSha256": "870cb40932ff5734bdaee960255000481002f26756ddfe9accbf9862a636214c",
+  "authorizeDisposableSqlBootstrap": true,
+  "authorizeDisposableBsuidDdl": true,
+  "authorizeSimulatedTestsOnly": true,
+  "existingDatabase": false,
+  "realMessages": false,
+  "externalServices": false
+}
